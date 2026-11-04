@@ -1,6 +1,6 @@
 # 阶段 D：重建操作
 
-D1/D2/D3、共享深度与完整 20 m 优化图已完成。融合可选、默认关闭，真值禁止进入生产。当前结果只在 [里程碑](MILESTONE_20M.md) 维护，历次失败/参数与旧命令见 [快照](history/STAGE_D_SNAPSHOT_2026-10-05.md)。
+D1/D2/D3、共享深度与完整 20 m 优化图已完成历史验收。融合可选、默认关闭，真值禁止进入生产。历史实测结果见 [里程碑](MILESTONE_20M.md)，历次失败/参数与旧命令见 [快照](history/STAGE_D_SNAPSHOT_2026-10-05.md)。原采集和重建目录已于 2026-11-04 清理，下文 `SESSION`、`d1_NEW` 等输入需要重新采集或由前置步骤生成。
 
 下文 0.2 m 命令为名义流程；综合误差必须使用 [专用参数](ERROR_SCENARIOS.md)。
 
@@ -34,13 +34,13 @@ python3 -m ssb_tools.optimize_bands \
 
 D1 默认 CUDA；`--backend cpu` 是显式选择，CUDA 失败不静默回退。可用 `--target-x A B` 在原定目标内诊断子区间，报告保留原目标；子区间不能冒充完整任务验收。下例为名义基础模型：匹配间距 0.2 m、姿态节点 0.02 m、只在有曝光支撑的区间设置细节点。自 2026-10-06 起 `match_bands` 默认间距与 `public_reconstruction`、`holdout_protocol` 统一为 0.2 m；`optimize_bands`、`public_reconstruction`、`holdout_protocol declare` 与 `reconstruction_budget` 共用同一组 D3 开关与默认值（`--adaptive-attitude`、`--slow-translation`、`--relative-encoder-scale`、`--fit-axis-yaw/--no-fit-axis-yaw`、`--geometry-backend`，默认 cuda）；`--fit-axis-yaw` 默认跟随 `--slow-translation`，与已冻结协议一致。单独的 `optimize_bands` 不再提供旧的 `--observed-knots`、`--fit-translation`、`--fit-heave`（前者恒开，后两者为早期实验模型，仅保留 Python 接口）。`reconstruction_budget` 默认按里程碑密度 0.1 m/256 估算容量。
 
-20 m 综合误差里程碑（协议 `ssb.d3_holdout_protocol.v7`，代码 `milestone-20m-code`）的 D2/D3 配置可用单个命令复现：
+20 m 综合误差里程碑（协议 `ssb.d3_holdout_protocol.v7`，代码 `milestone-20m-code`）的 D2/D3 配置可用于新的输入。下面只重用配置，不还原已清理的旧数据或原协议身份：
 
 ```bash
 python3 -m ssb_tools.public_reconstruction \
   --unroll sessions/d1_NEW --observable SESSION/config/observable_config.json \
   --root sessions/reconstruction_NEW --spacing-m 0.1 --height 256 --max-q-shift-mm 10 \
-  --adaptive-attitude --slow-translation --relative-encoder-scale --surface-relief \
+  --adaptive-attitude --slow-translation --relative-encoder-scale --surface-relief --strict \
   > /tmp/ssb_reconstruction.log 2>&1
 ```
 
@@ -111,4 +111,4 @@ python3 tools/validate_global_mosaic.py \
 
 融合可选，默认关闭；正式默认输出为优化后未融合图（2026-10-05 用户确认）。
 
-已有完整未融合图和几何验收后，使用 `python3 -m ssb_tools.seam_fusion` 生成单独产品；每圈受限增益只在训练图像有一致强差异时启用，默认约 2 mm 窄带混合，CUDA 分块。原图、未融合图、覆盖与几何报告保留；完整计数/游程相等及独立 CPU 窄带权重检查通过。操作、范围和实测见 [SEAM_FUSION](SEAM_FUSION.md)。
+已有完整未融合图和几何验收后，使用 `python3 -m ssb_tools.seam_fusion` 生成单独产品；每圈受限增益只在训练图像有一致强差异时启用，默认约 2 mm 窄带混合，CUDA 分块。比较期间保留原图、未融合图、覆盖与几何报告，分别核对完整计数/游程及独立 CPU 窄带权重；结束后按 [数据保留](DATA_RETENTION.md) 清理。操作、范围和历史实测见 [SEAM_FUSION](SEAM_FUSION.md)。

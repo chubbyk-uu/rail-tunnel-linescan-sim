@@ -21,10 +21,10 @@ source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 # 先提交并完整构建，再运行作为证据保存的场景。
 python3 tools/integration/distance_stop.py \
-  --output local_data/evaluation/distance_stop_control
+  --output local_data/evaluation/distance_stop_control_NEW
 # 增加 3 m 壁面目标的完整原图、独立重成像和阶段 B 验收。
 bash tools/ssb_runtime.sh python3 tools/integration/distance_stop.py \
-  --capture --output sessions/wheel_error_capture
+  --capture --output sessions/wheel_error_capture_NEW
 ```
 
 每次使用新目录。工具直接调用已安装包与真实 Gazebo 插件；日志按运行保存，采样只写两个连续 CSV，不新增逐行文件。完整采集额外使用名义壁面超扫余量，其估计车体行程大于 3 m；不得与恰好请求车体前进 3 m 的停车试验混淆。

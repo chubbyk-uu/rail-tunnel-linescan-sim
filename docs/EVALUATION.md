@@ -1,6 +1,8 @@
 # 验收协议与证据边界
 
-当前正式结果统一见 [MILESTONE_20M](MILESTONE_20M.md)：冻结 03cde91、未参与调参轨道种子 20270119，25 项阶段 B、18 项协议和实际重成像通过。旧取点失败、核验器补充与不同批次数字保留在 [快照](history/EVALUATION_SNAPSHOT_2026-10-05.md)。
+最近一次正式历史结果见 [MILESTONE_20M](MILESTONE_20M.md)：冻结 03cde91、未参与调参轨道种子 20270119，当时 25 项阶段 B、18 项协议和实际重成像通过。旧取点失败、核验器补充与不同批次数字说明保留在 [快照](history/EVALUATION_SNAPSHOT_2026-10-05.md)。
+
+2026-11-04 用户批准删除历史原图、重成像、重建与评价归档；本页的历史实测结论保留，相关本机路径已清理，不能再按原数据复核协议。后续验证重新采集并写入新的输出目录；当前保留范围见 [DATA_RETENTION](DATA_RETENTION.md)。
 
 ## 1. 判据与输入隔离
 
@@ -41,7 +43,7 @@ bash tools/run_d3_holdout.sh sessions/FROZEN_NEW local_data/evaluation/FROZEN_NE
 
 2026-10-06 复核：`b847ef9`（10-05 17:25，晚于首次核验 17:08）修改了 `global_resample.py` 对比预览与 `global_cuda.py` 描述字符串，因此此后在主工作区直接复核里程碑协议即失败（仅 `production_sources_unchanged`）。用 `milestone-20m-code` 检出复核 19 项全部通过，记录为 `local_data/evaluation/milestone20_holdout_seed20270119_20261005/protocol_verification_relocated_20261006.json`；首次 `protocol_verification.json` 未改动。
 
-首次阶段 B 报告及 identity 文件独占创建，拒绝覆盖和符号链接。复查用 `--read-only` 或新的报告路径。独立重成像先真正渲染再比对，后续硬链接副本的比对不是新的独立验证。首次失败/中断、核验器勘误与原哈希保留，不把补充核验改写成首次全过。
+首次阶段 B 报告及 identity 文件独占创建，拒绝覆盖和符号链接。复查用 `--read-only` 或新的报告路径。独立重成像先真正渲染再比对，后续硬链接副本的比对不是新的独立验证。验证期间保存首次失败/中断、核验器勘误与原哈希，不把补充核验改写成首次全过；任务结束后仍可按用户策略删除整组数据与报告，并注明不再具备原证据复核条件。
 
 ```bash
 python3 -m ssb_tools.validate_stage_b SESSION --compare REIMAGE --read-only

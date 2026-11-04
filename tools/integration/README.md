@@ -4,6 +4,8 @@
 
 全部在仓库根目录运行，先 `source /opt/ros/jazzy/setup.bash && source install/setup.bash`；需要 GPU 或界面的脚本用 `tools/ssb_runtime.sh` 包装（界面加 `--gui`），并在包装器内部重新 source ROS 与工作区。输出目录都必须是新目录，完整日志重定向到文件。
 
+2026-11-04 起不再常驻完整 3 m/20 m 测试数据。自动回归的 983 项 Python 用例和 C++ 用例自行生成临时小样本；本目录的真实采集脚本使用保留的 `contact_demo_buffered` 或自己生成小场景。D1/D2/D3 参数化复现必须先临时采集并生成参考结果，再传入各自的 `--reference` 等参数；`wall_coverage_scale.py` 只需小型公开配置与标定。不能直接使用已删除的历史会话，测试后按 [数据保留](../../docs/DATA_RETENTION.md) 清理生成物。
+
 | 脚本 | 验证内容 | 前置条件 | 建议运行时机 |
 |---|---|---|---|
 | `gazebo_plugins.py --output DIR` | 默认 Stage A 命令和两个 Stage B 插件在真实服务器上的采集；各类物理世界不匹配在采集前被拒绝 | OptiX、Gazebo；无界面 | 修改插件、物理世界生成或启动脚本之后 |

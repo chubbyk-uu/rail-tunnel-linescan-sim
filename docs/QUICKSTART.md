@@ -2,6 +2,8 @@
 
 命令默认在仓库根目录。先完成 [部署](DEPLOYMENT.md)、实际 OptiX 自检和 [素材生成](ASSETS.md)，并加载 ROS 与 `install/setup.bash`。本文运行名义默认包；综合误差的资产和冻结参数见 [ERROR_SCENARIOS](ERROR_SCENARIOS.md)。输出目录须不存在，源码更新后先完整构建。
 
+本机 2026-11-04 清理后仍保留 `local_data/stage_b/contact_demo_buffered/`，可直接用于下述新任务，无需覆盖生成。历史会话已删除；本文 `wall_NEW`、`d1_NEW` 等路径由前面的步骤新建，不能跳过采集直接读取旧里程碑数据。验证完成后是否继续保留原图和产物，按 [DATA_RETENTION](DATA_RETENTION.md) 决定。
+
 ## 1. GUI 任务
 
 WSL 使用：
@@ -49,7 +51,7 @@ python3 -m ssb_tools.public_reconstruction \
   > /tmp/ssb_reconstruction.log 2>&1
 ```
 
-这组命令采用名义流程的默认匹配密度；不能冒充综合误差冻结方案（与冻结协议对应的参数见 [STAGE_D](STAGE_D.md#运行流程)）。严格图像一致性检查也不等于独立几何验收。D1 小型索引仍依赖原图，不删除 `raw/`；移动原图后显式使用 `--raw`，详见 [STAGE_D](STAGE_D.md)。
+这组命令采用名义流程的默认匹配密度；不能冒充综合误差冻结方案（与冻结协议对应的参数见 [STAGE_D](STAGE_D.md#运行流程)）。严格图像一致性检查也不等于独立几何验收。D1 小型索引仍依赖原图，后续重建和复核完成前不要删除 `raw/`；移动原图后显式使用 `--raw`，详见 [STAGE_D](STAGE_D.md)。
 
 ## 4. 查看原图、名义展开和优化结果
 

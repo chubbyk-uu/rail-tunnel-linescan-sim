@@ -57,7 +57,7 @@ bash tools/ssb_runtime.sh bash -c '
 python3 -m ssb_tools.validate_stage_b SESSION --compare sessions/REIMAGE_NEW
 ```
 
-首次报告不能覆盖；复查用 `--read-only` 或新输出路径，见 [EVALUATION](EVALUATION.md)。当前 20 m 里程碑实际重成像一致、25 项阶段 B 通过，不用旧短程 22/24 项替代。
+首次报告不能覆盖；复查用 `--read-only` 或新输出路径，见 [EVALUATION](EVALUATION.md)。2026-10-05 的 20 m 里程碑曾实际重成像一致、25 项阶段 B 通过；该批原图和报告已清理，新任务须重新采集和独立重成像，不用历史数字或旧短程 22/24 项替代。
 
 ## 5. 已知局限
 

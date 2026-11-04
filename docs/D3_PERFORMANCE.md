@@ -1,10 +1,10 @@
 # 重建性能与测量边界
 
-当前 20 m 综合新采的阶段性能来自 [里程碑](MILESTONE_20M.md)，不是跨机器承诺。旧两轮优化的同输入 A/B、嵌套剖析、数值差异和归档身份见 [历史快照](history/D3_PERFORMANCE_SNAPSHOT_2026-10-05.md)。
+下表记录 2026-10-05 的 20 m 综合采集性能，来自 [里程碑](MILESTONE_20M.md)，不是跨机器承诺。原采集、匹配和大数组已于 2026-11-04 清理；这些是历史实测，重跑需要先准备新的输入。旧两轮优化的同输入 A/B、嵌套剖析、数值差异和归档身份见 [历史快照](history/D3_PERFORMANCE_SNAPSHOT_2026-10-05.md)。
 
-## 当前阶段耗时
+## 历史阶段耗时
 
-| 阶段 | 最新 20 m 墙钟 |
+| 阶段 | 2026-10-05 的 20 m 墙钟 |
 |---|---:|
 | 原图质量检查 | 21.04 s |
 | D1 CUDA 展开 | 73.48 s |
@@ -32,14 +32,16 @@ CUDA 优化工作分配上限 4 GiB，历史 20 m 工作分配峰值 2.113 GiB�
 
 D2/评价默认 min(8, 可用 CPU)，生产 CLI 默认 CUDA，Python 库接口默认 CPU；显式 `--geometry-backend cpu` / `numpy` 可对照，失败不自动切换。正式协议必须冻结实际数值库和后端身份。
 
+先完成一批新采集及公开 D1/D2/D3，例如 [综合场景流程](ERROR_SCENARIOS.md#5-生成并运行综合场景wsl)。下面 `RECONSTRUCTION_NEW` 表示本次已生成的公开重建根目录，`D3_PROFILE_NEW` 是另一个尚不存在的输出目录：
+
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 tools/benchmark_d3.py \
-  --public sessions/milestone20_holdout_seed20270119_20261005/public_run/public \
-  --matches sessions/milestone20_holdout_seed20270119_20261005/matches \
+  --public sessions/RECONSTRUCTION_NEW/public_run/public \
+  --matches sessions/RECONSTRUCTION_NEW/matches \
   --output sessions/D3_PROFILE_NEW --adaptive-attitude --slow-translation \
   --relative-encoder-scale --geometry-backend cuda > /tmp/ssb_d3_profile.log 2>&1
 ```
 
-使用已安装模块和实际存在的公开输入；输出须新目录。上述只重跑位姿，不重新采集、不包含完整成图，也不是新独立留出。报告按阶段汇总，不新增逐窗口小文件。
+使用已安装模块和实际存在的公开输入，开关须与本次基准设置一致；输出须新目录。上述只重跑位姿，不重新采集、不包含完整成图，也不是新独立留出。报告按阶段汇总，不新增逐窗口小文件。
 
 50 m 前先设计分段和跨段约束，再在同公开输入做速度/正确性对照；当前 20 m 结果不能按长度简单外推成 50 m 保证，见 [ROADMAP](ROADMAP.md)。

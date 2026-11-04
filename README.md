@@ -4,6 +4,8 @@
 
 **20 米综合误差里程碑已完成**：轮径偏差、扫描轴偏移与双轴倾斜、轨道起伏和假设噪声同时开启；未调参新轨道种子的窗口内/间接缝 P95 为 **0.515/0.587 px**。完整优化图 **57.596 亿像素、零覆盖空洞**，Gazebo 与 RViz 同开时成像实时率约 **0.990**。P95 通过不保证每点≤1 px，完整覆盖也不是逐像素精度证明。范围和证据见 [20米里程碑](docs/MILESTONE_20M.md)；50 米尚未建模/验收。
 
+2026-11-04 按用户保留策略清理了历史采集、重成像、拼接整图和旧实验环境；以上数字是历史实测记录，旧数据已不能在本机逐字节复核。当前默认隧道环境、源素材及测试小样本/生成器保留，后续按需重新采集与拼接，范围见 [数据保留](docs/DATA_RETENTION.md)。
+
 ## 运行效果
 
 ### Gazebo：轨道车与旋转扫描
@@ -24,7 +26,7 @@
 
 ![原始螺旋条带与优化全图，含板缝和裂缝局部](docs/media/reconstruction_comparison.png)
 
-取自最新完整 20 米综合采集的 **8–11 米**顶部概览，以及公开图像选出的板缝/裂缝原尺度局部，不是另一次 3 米验收。左侧摆放原始条带，**不补偿螺旋、畸变或平场**；右侧完成采后处理与优化，无融合、锐化或自动对比度。局部按公开拟合轨迹定位同一结构，裁切原点不同，不用真值对齐。
+取自 2026-10-05 完整 20 米综合采集的 **8–11 米**顶部概览，以及公开图像选出的板缝/裂缝原尺度局部，不是另一次 3 米验收。已入库的展示图片继续保留，原采集和导出目录已清理。左侧摆放原始条带，**不补偿螺旋、畸变或平场**；右侧完成采后处理与优化，无融合、锐化或自动对比度。局部按公开拟合轨迹定位同一结构，裁切原点不同，不用真值对齐。
 
 去除螺旋倾斜主要来自展开；优化的定量基线是名义展开。这批窗口内/间 P95 为 **74.657/74.447 → 0.515/0.587 px**。环缝形状、整图漂移和长细裂缝另有 [专项诊断](docs/MILESTONE_20M_DIAGNOSTICS.md)，照片强度宽度不能当作真实裂缝宽度。
 
@@ -52,6 +54,8 @@
 
 完整验收来自 WSL / RTX 5080；原生 Linux 尚未在另一台主机完成全套验收。先按 [公共部署](docs/DEPLOYMENT.md) 安装依赖、克隆、构建并通过真实射线自检，再从网站生成资产。
 
+首次部署使用下面的下载与生成命令。本机已保留 `contact_demo_buffered` 和源素材，可跳过前两步，直接运行 `tools/run_mission.sh`；生成器拒绝覆盖已有环境。
+
 ```bash
 # 仓库根目录，已 source ROS 和 install/setup.bash；下载支持终端代理配置。
 python3 tools/download_demo_sources.py --output local_data/stage_b/sources \
@@ -78,6 +82,6 @@ RViz 用 **Wall coverage** 指定壁面起点/长度，最短 1 米，支持 Sta
 | [后续计划](docs/ROADMAP.md) / [数据保留](docs/DATA_RETENTION.md) | 50 米前的容量方案、保留与安全清理 |
 | [开发守则](docs/DEVELOPMENT_RULES.md) / [历史归档](docs/history/README.md) | 构建溯源、WSL I/O 与旧失败/旧结果 |
 
-2026-10-07 本机全套回归 **1069 项通过**（983 Python、86 C++），零失败/跳过（10-05 里程碑时为 990 项）；这是已保存的测试记录，不保证未来版本的数量不变。运行 `python3 tools/run_tests.py > /tmp/ssb_test.log 2>&1`，结果查看 `colcon test-result --all`；合入前必须在 GPU 主机上跑全套。GitHub CI 只运行无 GPU 的 `--profile cpu-ci`，不能代替全套。真实 Gazebo/RViz 集成脚本见 [tools/integration](tools/integration/README.md)。采集、独立重成像和几何验收另行执行。
+2026-11-04 清理后本机全套回归 **1069 个独立用例通过**（983 Python、86 C++），另有 5 个 CTest 入口通过；`colcon test-result --all` 汇总为 **1074 条**，零失败/跳过，37.29 s。常规测试自行生成临时小样本，不依赖历史采集；运行 `python3 tools/run_tests.py > /tmp/ssb_test.log 2>&1`，结果查看 `colcon test-result --all`。合入前必须在 GPU 主机上跑全套；GitHub CI 只运行无 GPU 的 `--profile cpu-ci`，不能代替全套。真实 Gazebo/RViz 集成脚本见 [tools/integration](tools/integration/README.md)，其中参数化重建复现需要临时准备输入和基准。采集、独立重成像和几何验收另行执行。
 
 `src/ssb_core` 负责时序/成像/存储，`ssb_gazebo` 负责动力学与 GUI，`ssb_rviz` 负责面板，`ssb_tools` 负责生成、标定和重建。资产、原始会话、构建和日志不进 Git。
