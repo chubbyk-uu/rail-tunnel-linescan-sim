@@ -15,6 +15,7 @@
 #include <gz/sim/Model.hh>
 #include <gz/sim/System.hh>
 #include <gz/sim/Util.hh>
+#include <gz/sim/components/ContactSensorData.hh>
 #include <gz/transport/Node.hh>
 #include <iomanip>
 #include <iostream>
@@ -84,6 +85,20 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
       truth_<<std::setprecision(17)<<"t,x,y,z,roll,pitch,yaw,vx,vy,vz,left_angle,right_angle,left_rate,right_rate,scan,scan_rate,"
               "measure_slide_left,measure_slide_right"
             <<(springs_.empty()?"":",suspension_rear_left,suspension_front_left,suspension_rear_right,suspension_front_right")<<"\n";
+      if (dynamics_only_ && std::getenv("SSB_TRACE_WHEEL_CONTACTS")) {
+        for (const auto entity : model.Links(ecm)) {
+          const gz::sim::Link link(entity);
+          for (const char* kind : {"tread_contact", "guide_contact"}) {
+            const auto collision = link.CollisionByName(ecm, kind);
+            if (collision == gz::sim::kNullEntity) continue;
+            ecm.CreateComponent(collision, gz::sim::components::ContactSensorData());
+            traced_wheels_.emplace_back(collision, link.Name(ecm).value());
+          }
+        }
+        contacts_.open(log_root_ + "/evaluation/wheel_contacts.csv");
+        if (!contacts_ || traced_wheels_.empty()) throw std::runtime_error("cannot trace wheel contacts");
+        contacts_ << std::setprecision(12) << "t,wheel,other,x,y,z,nx,ny,nz,depth,fx,fy,fz\n";
+      }
       std::cout<<"[contact] front drive, sprung measuring-wheel encoders; no world joint; diagnostics "<<log_root_<<std::endl;
     }catch(const std::exception& e){std::cerr<<"[contact] "<<e.what()<<std::endl;std::_Exit(2);}
   }
@@ -185,6 +200,7 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
     for(const auto& j:springs_){auto q=j.Position(ecm);truth_<<','<<(q&&!q->empty()?q->front():std::nan(""));}
     truth_<<'\n';
     if(started_){
+      if (contacts_.is_open()) TraceContacts(t, ecm);
       obs_<<t<<','<<count_[0]<<','<<count_[1]<<','<<s_hat_<<','<<target_theta_<<','<<th->front()<<','<<w->front()<<','<<torque_[0]<<','<<torque_[1]<<','<<command_speed_<<','<<encoder_speed_<<'\n';
       if(pipeline_) {
         ssb::PoseSample sample{t,pose.Pos().X(),linear->X(),th->front(),w->front(),a->front(),av->front()};
@@ -200,6 +216,7 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
     }
     if(c_.distance_stop.Enabled() ? distance_controller_.Complete() : t>=c_.profile.back()[0]){
       finished_=true;obs_.close();truth_.close();
+      if (contacts_.is_open()) contacts_.close();
       nlohmann::json summary={{"complete",true},{"end_s",t},{"s_hat",s_hat_},{"end_x",pose.Pos().X()},{"start_x",c_.start_x_m},
         {"end_y",pose.Pos().Y()},{"end_z",pose.Pos().Z()},{"encoder_counts",{count_[0],count_[1]}},{"layout","front-drive/measuring-wheel-encoders"},
         {"config",ssb::FileIdentity(config_path_)},{"mode","rigid friction contact"}};
@@ -225,12 +242,39 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
     }
   }
  private:
+  void TraceContacts(double t, const gz::sim::EntityComponentManager& ecm) {
+    for (const auto& [entity, wheel] : traced_wheels_) {
+      const auto* data = ecm.Component<gz::sim::components::ContactSensorData>(entity);
+      if (!data) continue;
+      for (const auto& contact : data->Data().contact()) {
+        const bool first = contact.collision1().id() == entity;
+        const auto& other = first ? contact.collision2() : contact.collision1();
+        const int count = std::min({contact.position_size(), contact.normal_size(), contact.depth_size()});
+        for (int i = 0; i < count; ++i) {
+          const auto& p = contact.position(i);
+          const auto& n = contact.normal(i);
+          contacts_ << t << ',' << wheel << ',' << other.name() << ',' << p.x() << ',' << p.y() << ',' << p.z() << ','
+                    << n.x() << ',' << n.y() << ',' << n.z() << ',' << contact.depth(i) << ',';
+          if (i < contact.wrench_size()) {
+            const auto& w = contact.wrench(i);
+            const auto& f = (first ? w.body_1_wrench() : w.body_2_wrench()).force();
+            contacts_ << f.x() << ',' << f.y() << ',' << f.z();
+          } else {
+            contacts_ << "nan,nan,nan";
+          }
+          contacts_ << '\n';
+        }
+      }
+    }
+  }
+
   void StopCapture(const std::string& error) {
     if(finished_) return;
     runtime_error_=error;
     finished_=true;
     obs_.close();
     truth_.close();
+    if (contacts_.is_open()) contacts_.close();
     if(pipeline_) {
       pipeline_->Finish(error);
       completion_=std::async(std::launch::async,[this]{return pipeline_->Wait();});
@@ -324,6 +368,8 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
   gz::transport::Node::Publisher status_pub_;
   std::chrono::steady_clock::time_point last_status_{};
   std::string config_path_,session_,log_root_,runtime_error_;std::ofstream obs_,truth_;
+  std::vector<std::pair<gz::sim::Entity, std::string>> traced_wheels_;
+  std::ofstream contacts_;
   std::unique_ptr<ssb::Pipeline> pipeline_;std::future<nlohmann::json> completion_;
   std::unique_ptr<CaptureProgress> capture_progress_;  // destroyed before pipeline_
   ScanServo servo_;
