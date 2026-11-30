@@ -65,7 +65,7 @@ python3 -m ssb_tools.curve_track_collision \
 run=local_data/stage_b/s_curve_40m_dynamics_NEW
 python3 -m ssb_tools.curve_dynamics \
   --alignment src/ssb_tools/config/s_curve_40m.yaml \
-  --demo local_data/stage_b/contact_demo_buffered --output "$run" --speed 0.15
+  --demo local_data/stage_b/contact_demo_buffered --output "$run" --speed 0.175
 bash tools/run_contact_dynamics.sh "$run/physics" "$run/capture.yaml" "$run/world.sdf" \
   >"$run/physics.log" 2>&1
 python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
@@ -77,6 +77,12 @@ python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
 0.15 m/s 的 40 m 通车通过。纵向滑移 P99 为 0.824 mm/s，最大值 2.033 mm/s，实际中心线终点偏差 +1.181 mm，最大侧向偏移 2.456 mm。正反弯测量轮速度差符号正确。降速同时降低扫描频率，保留每圈 0.60 m 进尺。该次运行进程峰值约 297 MiB，命令用时约 146 s，含停车后剩余仿真迭代。
 
 0.20 m/s 的 40 m 基线完成停车，编码器停在 39.999901 m，实际中心线终点偏差 +1.293 mm。测量轮纵向滑移 P99 为 1.111 mm/s，超过沿用的 1.000 mm/s 判据。12 m 反弯对照加密至 280 和 364 个碰撞盒后，P99 分别为 1.085 和 1.066 mm/s。暂保留 192 盒基线。基线进程峰值约 297 MiB，命令用时约 108 s，含停车后剩余仿真迭代。
+
+40 m 基线有 4269 个滑移超限样本，其中 3993 个在两只测量轮上同时超限。诊断报告增加分段 P99、峰值里程及双轮同时超限计数。在同一 14–26 m 区间对照，原配置 P99 为 1.276 mm/s。错开左右轨接缝后为 1.228 mm/s，步长减半后为 1.262 mm/s 且静压缩偏离标定，球形承重轮接触后为 1.263 mm/s。降低导向摩擦和增加承重轮侧向柔度也未通过。DART 的 Bullet 碰撞检测器未能完成停车，PGS 求解器的滑移 P99 增至 5.096 mm/s。FCL 试跑在超过原配置 6 倍用时后结束。保留原碰撞几何、参数和门限。
+
+专用无界面动力学入口写完停车摘要后自动结束仿真。12 m 原配置在相同停止条件下的车体与编码器 CSV 逐字节一致，停车后的约 3.5 万步不再执行。
+
+0.175 m/s 的 40 m 通车通过，采用相同的 192 盒、1 ms 步长和每圈 0.60 m 进尺。滑移 P99 为 0.970 mm/s，距门限约 0.030 mm/s，最大值 2.368 mm/s。实际停车偏差 +1.191 mm。仿真在 238.150 s 完成任务，本机命令用时约 98 s，进程峰值约 297 MiB。0.20 m/s 的名义工况仍有滑移验收项待解决。
 
 **通过条件**：全程通车、连续计量、可停稳。无卡车、脱轨、接触跳变或分段连接引入的异常冲击。车体与扫描头的姿态、偏移和净空范围进入下一阶段成像预检。
 

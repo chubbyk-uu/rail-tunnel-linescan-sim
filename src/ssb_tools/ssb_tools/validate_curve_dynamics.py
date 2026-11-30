@@ -84,6 +84,15 @@ def validate(root):
         heights.append(abs(centre[:, 2] - radius))
         slides.append(abs(slide))
     slip = np.max(slips, axis=0)
+    slip_limit = .001
+    slip_p99 = np.percentile(slip, 99)
+    peak = np.argmax(slip)
+    slip_sections = []
+    for lo, hi in zip(alignment.stations[:-1], alignment.stations[1:]):
+        within = (station >= lo) & (station < hi)
+        if within.any():
+            slip_sections.append(dict(station_m=[float(lo), float(hi)], samples=int(within.sum()),
+                                      p99_m_s=float(np.percentile(slip[within], 99))))
     height_error = np.max(heights)
     slide_margin = measure['travel_m'] - np.max(slides)
     forward_speed = np.min(speeds, axis=0)
@@ -138,7 +147,7 @@ def validate(root):
                   lateral_guidance=np.max(abs(lateral)) < lateral_limit,
                   attitude=max(np.max(abs(a[n])) for n in ('roll', 'pitch')) < .02,
                   no_reverse=reverse < 5e-4 and not (forward_speed[at_speed] < -1e-4).any(),
-                  small_longitudinal_slip=np.percentile(slip, 99) < .001 and np.max(slip) < .005,
+                  small_longitudinal_slip=slip_p99 < slip_limit and slip[peak] < .005,
                   measuring_wheels_on_rail=height_error < 1e-4 and slide_margin > 1e-3,
                   supported=heave < 3e-3, wheels_always_loaded=np.min(compression) > 0,
                   static_deflection=abs(static / deflection - 1) < .02,
@@ -153,7 +162,10 @@ def validate(root):
                   max_yaw_error_rad=float(np.max(abs(yaw_error))), max_scan_error_rad=float(scan_error),
                   max_roll_rad=float(np.max(abs(a['roll']))), max_pitch_rad=float(np.max(abs(a['pitch']))),
                   max_parking_speed_m_s=float(physical_park), reverse_displacement_m=float(reverse),
-                  slip_p99_m_s=float(np.percentile(slip, 99)), max_slip_m_s=float(np.max(slip)),
+                  slip_p99_m_s=float(slip_p99), max_slip_m_s=float(slip[peak]),
+                  max_slip_station_m=float(station[peak]), slip_p99_by_section=slip_sections,
+                  samples_above_slip_limit=int(np.count_nonzero(slip > slip_limit)),
+                  both_wheels_above_slip_limit=int(np.count_nonzero(np.min(slips, axis=0) > slip_limit)),
                   wheel_excess_m=wheel_excess, right_minus_left_speed_m_s=turn_rates,
                   measuring_wheel_height_error_m=float(height_error), measuring_slide_margin_m=float(slide_margin),
                   max_heave_m=float(heave), min_suspension_compression_m=float(np.min(compression)),

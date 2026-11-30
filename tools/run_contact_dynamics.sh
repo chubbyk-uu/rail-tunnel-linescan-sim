@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 [[ $# == 3 ]] || { echo 'usage: run_contact_dynamics.sh SESSION CONFIG WORLD' >&2; exit 2; }
 export SSB_SESSION=$(realpath -m "$1") SSB_CONFIG=$(realpath "$2") SSB_WORLD=$(realpath "$3")
-export SSB_DYNAMICS_ONLY=1 GZ_PARTITION="ssb_contact_$$"
+export SSB_DYNAMICS_ONLY=1 SSB_EXIT_AFTER_DYNAMICS=1 GZ_PARTITION="ssb_contact_$$"
 iterations=$(python3 - "$SSB_CONFIG" <<'PY'
 import sys,yaml,math
 c=yaml.safe_load(open(sys.argv[1]));m=c['motion'];print(math.ceil((c['contact'].get('settle_s',2)+m.get('distance_stop',{}).get('timeout_s',m['profile'][-1][0]))/m['sample_period_s'])+2)

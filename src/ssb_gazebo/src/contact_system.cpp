@@ -9,6 +9,7 @@
 #include <fstream>
 #include <future>
 #include <gz/plugin/RegisterMore.hh>
+#include <gz/sim/Events.hh>
 #include <gz/sim/Joint.hh>
 #include <gz/sim/Link.hh>
 #include <gz/sim/Model.hh>
@@ -35,12 +36,13 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
     if(pipeline_) {try {if(!completion_.valid()){pipeline_->Finish();completion_=std::async(std::launch::async,[this]{return pipeline_->Wait();});} completion_.get();}
       catch(const std::exception& e){std::cerr<<"[contact] capture failed: "<<e.what()<<std::endl;}}
   }
-  void Configure(const gz::sim::Entity& entity,const std::shared_ptr<const sdf::Element>& sdf,
-                 gz::sim::EntityComponentManager& ecm,gz::sim::EventManager&) override {
+  void Configure(const gz::sim::Entity& entity, const std::shared_ptr<const sdf::Element>& sdf,
+                 gz::sim::EntityComponentManager& ecm, gz::sim::EventManager& events) override {
     try {
       const char* cp=std::getenv("SSB_CONFIG"),*sp=std::getenv("SSB_SESSION");
       if(!cp||!sp)throw std::runtime_error("SSB_CONFIG and SSB_SESSION required");
       config_path_=cp;session_=sp;c_=ssb::Config::Load(cp);dynamics_only_=std::getenv("SSB_DYNAMICS_ONLY")!=nullptr;
+      if (dynamics_only_ && std::getenv("SSB_EXIT_AFTER_DYNAMICS")) exit_events_ = &events;
       const auto curve = YAML::Load(c_.source_text)["motion"]["curve_dynamics"];
       if (curve) {
         if (!dynamics_only_ || !c_.distance_stop.Enabled())
@@ -219,6 +221,7 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
         completion_=std::async(std::launch::async,[this]{return pipeline_->Wait();});
       }
       std::cout<<"[contact] motion complete "<<summary.dump()<<std::endl;
+      if (exit_events_) exit_events_->Emit<gz::sim::events::Stop>();
     }
   }
  private:
@@ -317,6 +320,7 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
   std::vector<gz::sim::Joint> springs_;
   gz::sim::Model car_;bool world_checked_=false;std::filesystem::path world_path_;std::vector<std::string> images_;  // rear-left, front-left, rear-right, front-right
   gz::transport::Node transport_;
+  gz::sim::EventManager* exit_events_ = nullptr;
   gz::transport::Node::Publisher status_pub_;
   std::chrono::steady_clock::time_point last_status_{};
   std::string config_path_,session_,log_root_,runtime_error_;std::ofstream obs_,truth_;
