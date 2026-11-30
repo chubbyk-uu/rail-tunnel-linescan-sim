@@ -112,6 +112,21 @@ python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
 
 ### 4. 接通弯道 OptiX、标定和覆盖预检
 
+首轮 headless 几何探针使用动力学验收归档的车体与扫描头姿态。在 1、12、20、27 和 39 m 附近各取两个扫描圈，每圈 360 行，每行 129 个探测列。使用同一固定距离色阶输出测距图，用红色标记底部周向接缝，用绿色标记顶部，用锯齿蓝色标记沿程方向。
+
+464400 条 OptiX 射线全部命中名义平滑衬砌，360 条独立双精度 CPU 三角面射线抽查的最大测距差约 0.53 µm。相对于名义线路的沿程、周向和径向最大误差分别约 54、64 和 144 µm。五个窗口的沿程及周向坐标方向均通过检查，故意镜像周向 UV 时五个窗口均判失败。探针的小样覆盖平滑衬砌的几何，实景材质、光度标定和完整 240° 覆盖还需分别验收。
+
+```bash
+bash tools/ssb_runtime.sh bash -c '
+  source /opt/ros/jazzy/setup.bash
+  source install/setup.bash
+  OPENBLAS_NUM_THREADS=1 python3 tools/integration/curve_mesh_probe.py \
+    --dynamics local_data/stage_b/s_curve_friction_v1/nominal/run_dynamics \
+    --wall local_data/stage_b/s_curve_40m_nominal_geometry/wall.obj \
+    --output local_data/stage_b/s_curve_optix_headless_NEW
+'
+```
+
 1. 将命中位置转换到弯道的 `s,q`，让贴图、裂缝查询、局部法线和光照方向共用同一约定。对照独立参考射线检查反弯段、角度跨界、分块边界的命中和纹理身份。先验证带弯度的阴影路径，再判断哪些直道阴影省略条件仍适用。
 2. 按独立标靶流程取得与新场景配置匹配的标定，核对世界、成像参数和标定的身份。用标定射线和名义线路做覆盖预检，再叠加通车时观测到的姿态偏移范围。重点是首尾超扫、反弯处内外侧交换、外弯及 240° 边缘。分别报告零覆盖格点、最小有效双圈重叠和固定接缝点缺测。30 m 恒曲率段外弯侧约 18.4 cm 是理想重叠参考，实际值单独报告。首尾覆盖不足先调整超扫或每圈进尺，重算固定输出域。
 3. 在左弯、反弯、右弯与首尾边缘分别渲染小样本。用两个相邻扫描圈检查条光有效覆盖、饱和和欠曝、板缝来光方向变化、纹理方向及裂缝保真。使用相对路径与哈希清单导出可迁移包。参考 [素材生成](ASSETS.md) 和 [阶段 B](STAGE_B.md)。
