@@ -7,7 +7,8 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/ssb_tools']),
         ('share/ssb_tools', ['package.xml']),
-        ('share/ssb_tools/config', ['config/stage_b_scene.yaml', 'config/stage_b_material_set.yaml']),
+        ('share/ssb_tools/config', ['config/stage_b_scene.yaml', 'config/stage_b_material_set.yaml',
+                                    'config/s_curve_40m.yaml']),
         ('share/ssb_tools/tools', ['../../tools/ssb_runtime.sh', '../../tools/with_optix_runtime.sh',
                                    '../../tools/with_mesa_runtime.py']),
     ],
