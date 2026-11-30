@@ -36,6 +36,18 @@ python3 -m ssb_tools.planar_alignment \
 
 **通过条件**：构造域和净空满足线路需求。内外弯与反弯附近没有轨面台阶、衬砌漏光、贴图翻转或虚假细线。记录实际顶点、三角形、索引和内存占用，并核对 [光学分块约定](design/OPTICS.md#74-optix-实现要点)。
 
+名义几何已可生成。沿程按弦误差细分，直线段避免均匀加密，曲率变化点和 2 m 边界保留截面。OBJ 共享顶点，环向纹理坐标在底部换边。子网格面数在写出前核对预算。45 m 本机样本实测 122,766 顶点、244,652 三角形、约 15.9 MiB，生成约 0.48 s，进程峰值约 44 MiB。名义光滑壁面三角化误差上界约 0.190 mm。对导出的 OBJ 回读时，墙面开边仅位于两个端口，轨顶连续，按局部截面量得轨距 1.435 m。
+
+```bash
+python3 -m ssb_tools.curve_geometry \
+  --alignment src/ssb_tools/config/s_curve_40m.yaml \
+  --spec src/ssb_tools/config/stage_b_scene.yaml \
+  --capture local_data/stage_b/contact_demo_buffered/capture.yaml \
+  --output local_data/stage_b/s_curve_40m_geometry_NEW
+```
+
+这些数字是光滑衬砌和可视轨道的基线，资产预算还需计入板缝、裂缝索引、贴图及碰撞体，分别测量加载与通车性能。
+
 ### 3. 跑通全程轮轨动力学
 
 1. 将车辆生成位姿和启动检查从世界 `X` 改为线路里程加局部朝向。按现有轨距与实际驱动轮接触跨度估算双轮目标速度。以约 1.50 m 轮距和 0.20 m/s 的中心线速度估算，30 m 等半径弯上的内外轮约为 0.195 / 0.205 m/s，过反弯时交换。根据实际轮轨侧向约束核对打滑和导向接触，再确定控制参数。

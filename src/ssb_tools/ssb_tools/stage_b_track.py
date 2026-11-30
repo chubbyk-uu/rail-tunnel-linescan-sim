@@ -40,6 +40,19 @@ def replace_track(world,out,config,spec):
     for model in make_track(out,config,spec,with_surfaces=True):world.append(model)
 
 
+def rail_profiles(width):
+    """Cross-sections in lateral offset and height, shared by both alignments."""
+    # 73 x 38 mm head with a 7.5 mm corner radius; top running plane remains z=0.
+    r=.0075
+    head=[(-width/2+r,0),(width/2-r,0),(width/2-r+r*.707,-r+r*.707),(width/2,-r),
+          (width/2,-.0305),(width/2-r+r*.707,-.0305-r*.707),(width/2-r,-.038),
+          (-width/2+r,-.038),(-width/2+r-r*.707,-.0305-r*.707),(-width/2,-.0305),
+          (-width/2,-r),(-width/2+r-r*.707,-r+r*.707)]
+    foot=[(-.075,-.176),(-.075,-.168),(-.020,-.153),(.020,-.153),(.075,-.168),(.075,-.176)]
+    web=[(-.00825,-.038),(.00825,-.038),(.00825,-.153),(-.00825,-.153)]
+    return [('head', head), ('web', web), ('foot', foot)]
+
+
 def make_track(out,config,spec,with_surfaces=False):
     """Track model. With with_surfaces, return [track, *rail-top heightmap models]."""
     out=Path(out);folder=out/'track';folder.mkdir(exist_ok=True)
@@ -53,15 +66,8 @@ def make_track(out,config,spec,with_surfaces=False):
     box_top=surfaces[1]['guide_box_top_m'] if surfaces else 0.
     if not surfaces:
         for stale in ('rail_profile.npz','rail_irregularity.json'):(folder/stale).unlink(missing_ok=True)
-    # 73 x 38 mm head with a 7.5 mm corner radius; top running plane remains z=0.
-    r=.0075
-    head=[(-width/2+r,0),(width/2-r,0),(width/2-r+r*.707,-r+r*.707),(width/2,-r),
-          (width/2,-.0305),(width/2-r+r*.707,-.0305-r*.707),(width/2-r,-.038),
-          (-width/2+r,-.038),(-width/2+r-r*.707,-.0305-r*.707),(-width/2,-.0305),
-          (-width/2,-r),(-width/2+r-r*.707,-r+r*.707)]
-    foot=[(-.075,-.176),(-.075,-.168),(-.020,-.153),(.020,-.153),(.075,-.168),(.075,-.176)]
-    web=[(-.00825,-.038),(.00825,-.038),(.00825,-.153),(-.00825,-.153)]
-    for name,profile in [('head',head),('web',web),('foot',foot)]:profile_mesh(folder/(name+'.obj'),profile,x0,x1)
+    for name, profile in rail_profiles(width):
+        profile_mesh(folder/(name+'.obj'),profile,x0,x1)
     for side,sign in [('left',1),('right',-1)]:
         y=sign*head_y
         for name,color,metalness,rough in [('head','0.48 0.51 0.54 1',.8,.3),('web','0.23 0.16 0.115 1',.4,.75),('foot','0.20 0.135 0.10 1',.4,.75)]:
