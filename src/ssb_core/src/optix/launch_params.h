@@ -1,7 +1,9 @@
 #pragma once
 #include <optix.h>
-#include "ssb_core/surface_types.hpp"
+
+#include "ssb_core/curve_frame.hpp"
 #include "ssb_core/sensor_noise.hpp"
+#include "ssb_core/surface_types.hpp"
 
 // Stage A traces with x=0 per row. Stage B traces in a fixed 2 m chunk frame;
 // origin_x stays global double, and frame_x is subtracted BEFORE conversion to float.
@@ -27,6 +29,7 @@ struct LaunchParams {
   double exposure_s;
   double radius, axis_z, x_min, x_max;
   double frame_x;
+  ssb::CurveFrames curve;
   const double* primitive_origin_x;
   unsigned char* pixels;
   unsigned* invalid;             // per row: rays that missed the wall or left its x range

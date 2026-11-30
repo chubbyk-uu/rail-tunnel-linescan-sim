@@ -33,18 +33,23 @@ struct Piece { std::array<Point,3> points; unsigned material,critical; };
 
 LocalGeometry LocalizeGeometry(const StageBAssets& a) {
   std::map<long long,std::vector<Piece>> groups;
+  const auto curve = a.Curve();
+  const double slab = curve.count ? .125 : kOpticalChunkLength;
+  size_t triangle_count = 0;
   for(size_t i=0;i<a.triangles.size();++i) {
     const auto tri=a.triangles[i];
     std::array<Point,3> p;
     const unsigned ids[3]={tri.a,tri.b,tri.c};
     for(int j=0;j<3;++j) {auto v=a.vertices[ids[j]];p[j]={v.x,v.y,v.z};}
     const double lo=std::min({p[0][0],p[1][0],p[2][0]}),hi=std::max({p[0][0],p[1][0],p[2][0]});
-    const auto first=static_cast<long long>(std::floor((lo-kOpticalChunkOverlap)/kOpticalChunkLength));
-    const auto last=static_cast<long long>(std::floor((hi+kOpticalChunkOverlap)/kOpticalChunkLength));
+    const auto first = static_cast<long long>(std::floor((lo - kOpticalChunkOverlap) / slab));
+    const auto last = static_cast<long long>(std::floor((hi + kOpticalChunkOverlap) / slab));
     if(last-first>1000) throw std::runtime_error("optical triangle exceeds supported chunk span");
     for(auto chunk=first;chunk<=last;++chunk) {
-      auto polygon=Clip(Clip({p.begin(),p.end()},chunk*kOpticalChunkLength-kOpticalChunkOverlap,true),
-                        (chunk+1)*kOpticalChunkLength+kOpticalChunkOverlap,false);
+      const double overlap = !curve.count || chunk % 16 == 0 ? kOpticalChunkOverlap : 0.;
+      const double end_overlap = !curve.count || (chunk + 1) % 16 == 0 ? kOpticalChunkOverlap : 0.;
+      auto polygon =
+          Clip(Clip({p.begin(), p.end()}, chunk * slab - overlap, true), (chunk + 1) * slab + end_overlap, false);
       if(polygon.size()<3) continue;
       for(size_t j=1;j+1<polygon.size();++j) {
         Piece piece{{polygon[0],polygon[j],polygon[j+1]},a.face_material[i],0};
@@ -54,17 +59,28 @@ LocalGeometry LocalizeGeometry(const StageBAssets& a) {
         for(unsigned e=0;e<3;++e) for(unsigned old=0;old<3;++old)
           if((mask&(1u<<old)) && OnEdge(piece.points[e],p[old],p[(old+1)%3]) &&
              OnEdge(piece.points[(e+1)%3],p[old],p[(old+1)%3])) piece.critical|=1u<<e;
-        groups[chunk].push_back(piece);
+        const auto group = curve.count ? static_cast<long long>(std::floor(chunk / 16.)) : chunk;
+        groups[group].push_back(piece);
+        if (++triangle_count > 2400000) throw std::runtime_error("localized optical geometry exceeds budget");
       }
     }
   }
   LocalGeometry result;
   for(const auto& [index,pieces]:groups) {
-    const double origin=(index+.5)*kOpticalChunkLength;
+    const double centre = (index + .5) * kOpticalChunkLength;
+    const double origin = curve.count ? curve.At(centre).x : centre;
     result.chunks.push_back({origin,unsigned(result.triangles.size()),unsigned(pieces.size())});
     for(const auto& piece:pieces) {
       const unsigned base=result.vertices.size();
-      for(auto p:piece.points) result.vertices.push_back({float(p[0]-origin),float(p[1]),float(p[2])});
+      for (auto p : piece.points) {
+        if (curve.count) {
+          const auto frame = curve.At(p[0]);
+          const double lateral = p[1];
+          p[0] = frame.x - lateral * std::sin(frame.heading);
+          p[1] = frame.y + lateral * std::cos(frame.heading);
+        }
+        result.vertices.push_back({float(p[0] - origin), float(p[1]), float(p[2])});
+      }
       result.triangles.push_back({base,base+1,base+2});result.material.push_back(piece.material);
       result.critical_edges.push_back(piece.critical);result.primitive_origin_x.push_back(origin);
     }

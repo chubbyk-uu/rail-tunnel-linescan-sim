@@ -182,9 +182,10 @@ __device__ bool Hit(const DeviceRow& row,float tangent,float scan_tangent,double
   // Use the actual float ray origin in a triangle scene; mixing in its unrounded
   // double origin would falsely claim hit accuracy absent from the traced ray.
   *x=params.frame_x+double(origin.x)+t*direction->x;
-  double y=origin.y+t*direction->y,z=origin.z+t*direction->z;
-  *q=params.radius*atan2(y,z-params.axis_z);
+  double y = origin.y + t * direction->y, z = origin.z + t * direction->z;
   *point=make_float3(float(double(origin.x)+t*direction->x),float(y),float(z));*primitive=tri;
+  if (params.curve.count) *x = params.curve.Project(*x, y, y);
+  *q = params.radius * atan2(y, z - params.axis_z);
   return *x>=params.x_min&&*x<=params.x_max;
 }
 // Same finite-source sample positions for shading and the slot visibility guard.
@@ -262,7 +263,12 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
   }
   if(!params.light_enabled) return albedo;
   if(!joint) {
-    float3 tangent=Unit(Sub(make_float3(1,0,0),Mul(normal,normal.x)));
+    float3 along = make_float3(1, 0, 0);
+    if (params.curve.count) {
+      const auto frame = params.curve.At(x);
+      along = make_float3(cos(frame.heading), sin(frame.heading), 0);
+    }
+    float3 tangent = Unit(Sub(along, Mul(normal, Dot(normal, along))));
     float3 bitangent=Unit(Cross(normal,tangent));
     // At theta=0 the positive q tangent is +y; inward normal cross +x is -y.
     bitangent=Mul(bitangent,-1.f);

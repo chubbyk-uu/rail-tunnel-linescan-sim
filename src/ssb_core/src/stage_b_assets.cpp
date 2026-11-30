@@ -1,12 +1,15 @@
 #include "ssb_core/stage_b_assets.hpp"
-#include "ssb_core/sha256.hpp"
+
 #include <algorithm>
-#include <numeric>
-#include <cmath>
 #include <array>
+#include <cmath>
 #include <fstream>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
+
+#include "ssb_core/local_geometry.hpp"
+#include "ssb_core/sha256.hpp"
 
 namespace ssb {
 namespace {
@@ -109,6 +112,23 @@ StageBAssets::StageBAssets(const Config& c) {
   texture_prefilter=sampling.value("texture_prefilter",false);
   Need(texture_footprint_samples>=1&&texture_footprint_samples<=8,"texture footprint samples");
   convex_panel_visibility=scene.value("convex_panel_visibility",false);
+  if (scene.contains("curve_frames")) {
+    const auto& curve = scene.at("curve_frames");
+    const auto& rows = curve.at("frames");
+    curve_step = curve.at("step_m");
+    Need(rows.is_array() && rows.size() >= 2 && rows.size() <= 10000 && curve_step > 0 && curve_step <= .02 &&
+             std::abs(x0 + curve_step * (rows.size() - 1) - c.tunnel_x_max_m) < 1e-8,
+         "invalid curve table domain");
+    Need(!integrated_cracks && !adaptive_area && !convex_panel_visibility,
+         "curved scenes require full ray sampling and explicit visibility");
+    for (const auto& row : rows) {
+      const auto f = row.get<std::array<double, 4>>();
+      Need(std::all_of(f.begin(), f.end(), [](double value) { return std::isfinite(value); }) &&
+               std::abs(f[3]) <= .04 && (curve_frames.empty() || f[0] > curve_frames.back().x),
+           "curve must increase along world X with bounded curvature");
+      curve_frames.push_back({f[0], f[1], f[2], f[3]});
+    }
+  }
   light_samples=scene.at("lamp").at("samples");
   Need(area_samples>=1&&area_samples<=16 && time_samples>=1&&time_samples<=16 && light_samples>=1&&light_samples<=9,"sample limits");
   Need(!calibration_target || (!integrated_cracks && !adaptive_area), "target requires full ray sampling");
@@ -241,7 +261,18 @@ std::vector<SurfaceTexel> StageBAssets::ReadTile(unsigned index) const {
   const auto entry=surface.at("tiles").at(index);
   return ReadBinary<SurfaceTexel>(Resolve(surface_path.parent_path(),entry.at("file")),tile_bytes,entry.at("sha256"));
 }
-StageBAssets::FootprintWindow StageBAssets::Window(const HeadPose& h,double pixel_step,double max_tan) const {
+StageBAssets::FootprintWindow StageBAssets::Window(const HeadPose& world, double pixel_step, double max_tan) const {
+  HeadPose h = world;
+  if (!curve_frames.empty()) {
+    const auto curve = Curve();
+    h.origin[0] = curve.Project(world.origin[0], world.origin[1], h.origin[1]);
+    const auto frame = curve.At(h.origin[0]);
+    const double c = std::cos(frame.heading), s = std::sin(frame.heading);
+    for (auto* direction : {&h.optical, &h.line, &h.scan}) {
+      const auto [x, y, z] = *direction;
+      *direction = {c * x + s * y, -s * x + c * y, z};
+    }
+  }
   // Bound every ray of the pixel area. For O+a*L+b*S the transverse norm has a
   // conservative lower bound. This also includes groove depth and off-axis mounts.
   double t=max_tan+pixel_step;
@@ -260,6 +291,12 @@ StageBAssets::FootprintWindow StageBAssets::Window(const HeadPose& h,double pixe
   double angle=std::asin(std::clamp((t*std::sqrt(a)+pixel_step)/transverse_base,0.,1.))+
                std::asin(std::clamp(offset/tunnel_radius,0.,1.));
   double half_q=tunnel_radius*angle+2*dq;
+  if (!curve_frames.empty()) {
+    // Pad the tangent-frame estimate for the bend. The full-ray path rejects
+    // any shade sample that lies outside the loaded tiles.
+    half_x += .20;
+    half_q += .20;
+  }
   int ix0=std::max(0,int(std::floor((h.origin[0]-half_x-x0)/(core*dx))));
   int ix1=std::min(int(nx)-1,int(std::floor((h.origin[0]+half_x-x0)/(core*dx))));
   return {ix0,ix1,tunnel_radius*theta,half_q};
@@ -283,11 +320,21 @@ std::set<unsigned> StageBAssets::Footprint(const HeadPose& h,double pixel_step,d
   }
   return result;
 }
-bool StageBAssets::CpuHit(const HeadPose& h,double tangent,double scan_tangent,double* x,double* q) const {
+bool StageBAssets::CpuHit(const HeadPose& h, double tangent, double scan_tangent, double* x, double* q,
+                          const LocalGeometry* curved_mesh) const {
   Vec3 direction;for(int k=0;k<3;++k) direction[k]=h.optical[k]+tangent*h.line[k]+scan_tangent*h.scan[k];
   double closest=1e30;
-  for(auto triangle:triangles) {
-    auto point=[&](unsigned index){auto v=vertices[index];return Vec3{v.x,v.y,v.z};};
+  const auto& faces = curved_mesh ? curved_mesh->triangles : triangles;
+  for (size_t i = 0; i < faces.size(); ++i) {
+    auto triangle = faces[i];
+    auto point = [&](unsigned index) {
+      if (curved_mesh) {
+        const auto v = curved_mesh->vertices[index];
+        return Vec3{curved_mesh->primitive_origin_x[i] + v.x, v.y, v.z};
+      }
+      const auto v = vertices[index];
+      return Vec3{v.x, v.y, v.z};
+    };
     Vec3 a=point(triangle.a),e1=Sub(point(triangle.b),a),e2=Sub(point(triangle.c),a);
     Vec3 p=Cross(direction,e2);double det=Dot(e1,p);if(std::abs(det)<1e-12) continue;
     Vec3 t=Sub(h.origin,a);double u=Dot(t,p)/det;if(u<0||u>1) continue;
@@ -296,8 +343,9 @@ bool StageBAssets::CpuHit(const HeadPose& h,double tangent,double scan_tangent,d
   }
   if(closest==1e30) return false;
   *x=h.origin[0]+closest*direction[0];
-  *q=surface.at("tunnel").at("radius_m").get<double>()*std::atan2(h.origin[1]+closest*direction[1],
-       h.origin[2]+closest*direction[2]-surface.at("tunnel").at("axis_z_m").get<double>());
+  double lateral = h.origin[1] + closest * direction[1];
+  if (curved_mesh) *x = Curve().Project(*x, lateral, lateral);
+  *q = tunnel_radius * std::atan2(lateral, h.origin[2] + closest * direction[2] - tunnel_axis_z);
   return true;
 }
 }

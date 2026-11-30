@@ -1,11 +1,14 @@
 #pragma once
-#include <set>
 #include <map>
+#include <set>
+
 #include "ssb_core/camera_model.hpp"
-#include "ssb_core/surface_types.hpp"
+#include "ssb_core/curve_frame.hpp"
 #include "ssb_core/surface_recipe.hpp"
+#include "ssb_core/surface_types.hpp"
 
 namespace ssb {
+struct LocalGeometry;
 struct OpticalVertex { double x, y, z; }; // preserve source precision until chunk localization
 struct OpticalTriangle { unsigned a, b, c; };
 struct StageBAssets {
@@ -38,6 +41,9 @@ struct StageBAssets {
   double response_gain=1, lamp_length=.3, footprint_x=1.2, footprint_q=.12;
   double lamp_tangential=.2, lamp_radial=.025, lamp_axial=0, lamp_width=0;
   size_t gpu_budget=0, cpu_budget=0, tile_bytes=0, cache_slots=0;
+  std::vector<CurveFrame> curve_frames;
+  double curve_step = 0;
+  CurveFrames Curve() const { return {curve_frames.data(), int(curve_frames.size()), x0, curve_step}; }
   std::vector<OpticalVertex> vertices;
   std::vector<OpticalTriangle> triangles;
   std::vector<unsigned> face_material;
@@ -65,6 +71,7 @@ struct StageBAssets {
   struct FootprintWindow { int ix0, ix1; double centre_q, half_q; };
   FootprintWindow Window(const HeadPose& h, double pixel_tangent_step, double max_tangent) const;
   std::set<unsigned> Footprint(const HeadPose& h, double pixel_tangent_step, double max_tangent) const;
-  bool CpuHit(const HeadPose& h, double tangent, double scan_tangent, double* x, double* q) const;
+  bool CpuHit(const HeadPose& h, double tangent, double scan_tangent, double* x, double* q,
+              const LocalGeometry* curved_mesh = nullptr) const;
 };
 }

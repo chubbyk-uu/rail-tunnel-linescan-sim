@@ -192,6 +192,10 @@ struct OptixRenderer::Impl {
   }
 
   void BuildLocalGeometry() {
+    if (!assets->curve_frames.empty()) {
+      params.curve = assets->Curve();
+      params.curve.frames = Alloc<CurveFrame>(assets->curve_frames.size(), assets->curve_frames.data());
+    }
     local_geometry=LocalizeGeometry(*assets);
     const auto& g=local_geometry;
     static_assert(sizeof(LocalOpticalVertex)==sizeof(float3));
@@ -338,6 +342,8 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
   SSB_BOUND(calibration_target);SSB_BOUND(stage_b);SSB_BOUND(row_stride);SSB_BOUND(area_samples);SSB_BOUND(time_samples);SSB_BOUND(light_samples);
   SSB_BOUND(light_enabled);SSB_BOUND(shadows);SSB_BOUND(adaptive_area);SSB_BOUND(area_rooks);SSB_BOUND(crack_area_samples);SSB_BOUND(crack_area_rooks);SSB_BOUND(convex_panel_visibility);SSB_BOUND(integrated_cracks);
   SSB_BOUND(texture_footprint_samples);SSB_BOUND(texture_prefilter);
+  bound.push_back({offsetof(LaunchParams, curve) + offsetof(CurveFrames, count), sizeof(s.params.curve.count),
+                   &s.params.curve.count, "curve count"});
 #undef SSB_BOUND
   mc.boundValues=bound.data();mc.numBoundValues=bound.size();
   char log[8192];
@@ -476,6 +482,8 @@ void OptixRenderer::Render(const std::vector<RowJob>& jobs, std::vector<uint8_t>
       pose.y+=pose.vy*dt;pose.z+=pose.vz*dt;pose.roll+=pose.roll_rate*dt;pose.pitch+=pose.pitch_rate*dt;pose.yaw+=pose.yaw_rate*dt;
     }
     const HeadPose h=TrueHeadPose(s.config,pose);
+    if (s.params.curve.count && !pose.body_valid)
+      throw std::runtime_error("curved optics require a world-frame body pose");
     DeviceRow& r=rows[i*s.params.row_stride+sample];
     r.row_sequence=static_cast<uint64_t>(jobs[i].record.sequence);
     r.body_pose=pose.body_valid?1:0;
@@ -539,30 +547,39 @@ nlohmann::json OptixRenderer::Describe() const {
   const char* runtime = std::getenv("SSB_OPTIX_RUNTIME");
   return {{"backend", "optix"},
           {"scene", s.assets ? "textured_triangle_tunnel.stage_b" : "analytic_cylinder.stage_a"},
-          {"geometry_frame", s.assets?"fixed_2m_chunk_ias":"per_row_analytic"},
-          {"geometry_chunks",s.local_geometry.chunks.size()},
-          {"optical_scene_sha256", s.assets?s.assets->scene_hash:""},
-          {"surface_sha256", s.assets?s.assets->surface_hash:""},
-          {"defects_sha256", s.assets?s.assets->defect_hash:""},
-          {"gpu_texture_budget_bytes", s.assets?s.assets->gpu_budget:0},
-          {"cpu_texture_budget_bytes", s.assets?s.assets->cpu_budget:0},
-          {"cpu_texture_allocated_peak_bytes", s.cpu_texture_peak_bytes}, {"cpu_tile_cache_hits", s.cpu_cache_hits},
+          {"geometry_frame", s.params.curve.count ? "curved_2m_chunk_ias"
+                             : s.assets           ? "fixed_2m_chunk_ias"
+                                                  : "per_row_analytic"},
+          {"geometry_chunks", s.local_geometry.chunks.size()},
+          {"localized_triangles", s.local_geometry.triangles.size()},
+          {"optical_scene_sha256", s.assets ? s.assets->scene_hash : ""},
+          {"surface_sha256", s.assets ? s.assets->surface_hash : ""},
+          {"defects_sha256", s.assets ? s.assets->defect_hash : ""},
+          {"gpu_texture_budget_bytes", s.assets ? s.assets->gpu_budget : 0},
+          {"cpu_texture_budget_bytes", s.assets ? s.assets->cpu_budget : 0},
+          {"cpu_texture_allocated_peak_bytes", s.cpu_texture_peak_bytes},
+          {"cpu_tile_cache_hits", s.cpu_cache_hits},
           {"texture_allocated_peak_bytes", s.texture_peak_bytes},
           {"active_texture_peak_tiles", s.active_peak_tiles},
-          {"tile_loads", s.cache_loads}, {"tile_hits", s.cache_hits}, {"tile_load_seconds", s.tile_load_seconds},
-          {"footprint_seconds", s.footprint_seconds}, {"launch_seconds", s.launch_seconds},
-          {"runtime_surface_recipe",bool(s.recipe)},
-          {"recipe_source_device_bytes",s.recipe?s.recipe->Bytes():0},
-          {"area_axis_samples", s.params.area_samples}, {"exposure_time_samples", s.params.time_samples},
-          {"convex_panel_visibility",bool(s.params.convex_panel_visibility)},
-          {"adaptive_area",bool(s.params.adaptive_area)},
-          {"area_pattern",s.params.area_rooks?"rooks":"grid"},
-          {"integrated_cracks",bool(s.params.integrated_cracks)},
-          {"complex_crack_area_samples",s.params.integrated_cracks?s.params.crack_area_samples:0},
-          {"crack_optics_model",s.assets&&s.assets->crack_cavity?"cavity_v2":"flat_v1"},
-          {"texture_footprint_samples",s.params.texture_footprint_samples},
-          {"normal_map_scale",s.assets?s.assets->normal_map_scale:1.},
-          {"joint_filler_texture",bool(s.params.filler)},{"texture_prefilter",bool(s.params.texture_prefilter)},
+          {"tile_loads", s.cache_loads},
+          {"tile_hits", s.cache_hits},
+          {"tile_load_seconds", s.tile_load_seconds},
+          {"footprint_seconds", s.footprint_seconds},
+          {"launch_seconds", s.launch_seconds},
+          {"runtime_surface_recipe", bool(s.recipe)},
+          {"recipe_source_device_bytes", s.recipe ? s.recipe->Bytes() : 0},
+          {"area_axis_samples", s.params.area_samples},
+          {"exposure_time_samples", s.params.time_samples},
+          {"convex_panel_visibility", bool(s.params.convex_panel_visibility)},
+          {"adaptive_area", bool(s.params.adaptive_area)},
+          {"area_pattern", s.params.area_rooks ? "rooks" : "grid"},
+          {"integrated_cracks", bool(s.params.integrated_cracks)},
+          {"complex_crack_area_samples", s.params.integrated_cracks ? s.params.crack_area_samples : 0},
+          {"crack_optics_model", s.assets && s.assets->crack_cavity ? "cavity_v2" : "flat_v1"},
+          {"texture_footprint_samples", s.params.texture_footprint_samples},
+          {"normal_map_scale", s.assets ? s.assets->normal_map_scale : 1.},
+          {"joint_filler_texture", bool(s.params.filler)},
+          {"texture_prefilter", bool(s.params.texture_prefilter)},
           {"sensor_noise_enabled", s.config.truth.sensor_noise.enabled},
           {"sensor_noise_model", "shot_read_prnu_v1; low-count Poisson, high-count Gaussian"},
           {"optix_abi_version", OPTIX_VERSION},
@@ -643,6 +660,14 @@ nlohmann::json OptixRenderer::SelfCheck() {
   // 1 mm edge, where 1e-12 m decides the cell).
   job.pose.x = 0.5 * (c.tunnel_x_min_m + c.tunnel_x_max_m) - c.truth.head_mount_x_m + 0.01234;
   job.pose.theta = 0.3123;
+  if (s.params.curve.count) {
+    const auto frame = s.assets->Curve().At(job.pose.x);
+    job.pose.body_valid = 1;
+    job.pose.x = frame.x;
+    job.pose.y = frame.y;
+    job.pose.z = c.base_reference_z_m;
+    job.pose.yaw = frame.heading;
+  }
   std::vector<uint8_t> pixels;
   std::vector<double> hits;
   Render({job}, pixels, hits);
@@ -651,7 +676,8 @@ nlohmann::json OptixRenderer::SelfCheck() {
     double worst=0;
     for(size_t i=0;i<s.debug_columns.size();++i) {
       double x,q;
-      if(!s.assets->CpuHit(h,c.PixelTangent(s.debug_columns[i]),0,&x,&q))
+      if (!s.assets->CpuHit(h, c.PixelTangent(s.debug_columns[i]), 0, &x, &q,
+                            s.params.curve.count ? &s.local_geometry : nullptr))
         throw std::runtime_error("Stage B self-check: CPU triangle miss");
       worst=std::max({worst,std::abs(hits[2*i]-x),std::abs(hits[2*i+1]-q)});
     }

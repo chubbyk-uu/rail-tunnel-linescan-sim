@@ -302,6 +302,7 @@ std::string Config::OpticalSignature() const {
     std::ifstream in(optical_scene);nlohmann::json scene;in>>scene;
     key["lamp"]=scene.at("lamp");key["response_gain"]=scene.at("response_gain");
     key["indirect_fill"]=scene.value("indirect_fill_relative",0.);
+    if (scene.contains("curve_frames")) key["curve_frames"] = scene.at("curve_frames");
   }
   if (truth.sensor_noise.enabled) {
     auto sensor = TruthJson().at("sensor_noise");
