@@ -65,7 +65,7 @@ python3 -m ssb_tools.curve_track_collision \
 run=local_data/stage_b/s_curve_40m_dynamics_NEW
 python3 -m ssb_tools.curve_dynamics \
   --alignment src/ssb_tools/config/s_curve_40m.yaml \
-  --demo local_data/stage_b/contact_demo_buffered --output "$run" --speed 0.175
+  --demo local_data/stage_b/contact_demo_buffered --output "$run" --speed 0.20
 bash tools/run_contact_dynamics.sh "$run/physics" "$run/capture.yaml" "$run/world.sdf" \
   >"$run/physics.log" 2>&1
 python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
@@ -82,7 +82,7 @@ python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
 
 专用无界面动力学入口写完停车摘要后自动结束仿真。12 m 原配置在相同停止条件下的车体与编码器 CSV 逐字节一致，停车后的约 3.5 万步不再执行。
 
-0.175 m/s 的 40 m 通车通过，采用相同的 192 盒、1 ms 步长和每圈 0.60 m 进尺。滑移 P99 为 0.970 mm/s，距门限约 0.030 mm/s，最大值 2.368 mm/s。实际停车偏差 +1.191 mm。仿真在 238.150 s 完成任务，本机命令用时约 98 s，进程峰值约 297 MiB。0.20 m/s 的名义工况仍有滑移验收项待解决。
+根因复核前，0.175 m/s 的 40 m 通车以相同的 192 盒、1 ms 步长和每圈 0.60 m 进尺通过。滑移 P99 为 0.970 mm/s，距门限约 0.030 mm/s，最大值 2.368 mm/s。实际停车偏差 +1.191 mm。仿真在 238.150 s 完成任务，本机命令用时约 98 s，进程峰值约 297 MiB。
 
 #### 接触根因复核
 
@@ -98,9 +98,13 @@ python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
 
 刚性旋转右弯局部几何及车辆、保留曲率和速度，滑移 P99 从 1.269 mm/s 变为 0.399 或 2.398 mm/s，显示接触求解对世界朝向敏感。DART 对接触平面的两条摩擦切向分别限幅，Gazebo 的 DART 接口读取碰撞局部的 `fdir1`。给轮胎轴向设置明确的摩擦基准后，原朝向和 +14.3° 朝向的短程 P99 分别为 0.411 和 0.463 mm/s。按同区间核算分别为 0.992 和 1.115 mm/s。数据表明朝向差异明显缩小，仍有待继续验证的残余滑移。 [DART 接触约束](https://github.com/dartsim/dart/blob/v6.13.2/dart/constraint/ContactConstraint.cpp#L349-L360) · [Gazebo 摩擦参数读取](https://github.com/gazebosim/gz-physics/blob/gz-physics7/dartsim/src/SDFFeatures.cc#L863-L889)
 
-同车平直轨的 3 m 对照中，连续轨头和密集共线接缝的 P99 分别为 0.379 和 0.384 mm/s。历史直轨另有横向高低差导致承重编码轮卸载空转的故障，后来改用独立弹簧测量轮。 [直轨故障记录](history/STAGE_B_SNAPSHOT_2026-10-03.md#L476)
+同车平直轨的 3 m 对照中，连续轨头和密集共线接缝的 P99 分别为 0.379 和 0.384 mm/s。历史直轨另有横向高低差导致承重编码轮卸载空转的故障，后来改用独立弹簧测量轮。 [直轨故障记录](history/STAGE_B_SNAPSHOT_2026-10-03.md#11-轨道不平顺与车轮柔性)
 
-0.20 m/s 的全程试验表明，只给两只测量轮设置局部轴向 `fdir1="0 1 0"`，现有验收 P99 降至 0.268 mm/s，同区间独立核对为 0.300 mm/s，实际停车偏差 +1.086 mm，全部动力学判据通过。给承重轮也指定其碰撞局部轴向后，两种 P99 分别为 0.259 和 0.295 mm/s，实际停车偏差 +1.208 mm。两组均沿用 192 盒和原摩擦系数，修改仅写入实验世界。后续优先验证只改测量轮的方案，再登记到生成器及物理清单。
+0.20 m/s 的全程试验表明，只给两只测量轮设置局部轴向 `fdir1="0 1 0"`，现有验收 P99 降至 0.268 mm/s，同区间独立核对为 0.300 mm/s，实际停车偏差 +1.086 mm，全部动力学判据通过。给承重轮也指定其碰撞局部轴向后，两种 P99 分别为 0.259 和 0.295 mm/s，实际停车偏差 +1.208 mm。两组均沿用 192 盒和原摩擦系数。
+
+正式弯道生成器选择只改测量轮的方案。生成配置和物理清单记录两只测量轮的局部 +Y 摩擦方向，Python 核对输入 SDF，Gazebo 核对实际加载的碰撞元素。旧配置中该字段缺省，归档世界仍可按当时的参数复查。
+
+正式入口重新生成并完成 0.20 m/s、40 m 动力学复验。沿用 192 个轨头盒、1 ms 步长和原验收门限，滑移 P99 为 0.268 mm/s，同区间复算为 0.300 mm/s，实际停车偏差 +1.086 mm，最大横向偏移 2.456 mm。动力学输入包约 596 KiB，本机峰值约 296 MiB，命令耗时约 90 s。直轨的名义轮径、±1 mm 轮径和停车超时回归通过，Gazebo 拒绝了修改测量轮轴向的 SDF。局部右弯另作 +14.3° 朝向对照，3 m 短程按现有判据通过，同区间复算 P99 为 1.118 mm/s，朝向敏感性仍可测。当前通过范围为本线路的名义姿态与平轨动力学。
 
 在纯动力学命令前加 `SSB_TRACE_WHEEL_CONTACTS=1` 可复核 3 m 窗口。输出 `evaluation/wheel_contacts.csv` 记录碰撞对、接触点、法向、侵入深度和引擎报告的力。力和法向沿用引擎的接触对朝向，跨接触对比较有符号分量前应先统一方向。开启与关闭跟踪时，原短程的车体及编码器 CSV 逐字节一致。
 

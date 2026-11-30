@@ -508,6 +508,10 @@ def add_measuring_wheels(car,base,base_z,config,robot,rail_y,m):
         # 5.6 mm at a grid line when nearly stopped; sphere-heightfield contact is robust.
         col=sub(wheel,'collision',name='tread_contact')
         sub(sub(sub(col,'geometry'),'sphere'),'radius',r);friction(col,1.0)
+        direction = config['motion'].get('curve_dynamics', {}).get('measuring_wheel_friction_direction')
+        if direction is not None:
+            # The axle is local +Y and keeps its direction as the wheel spins.
+            sub(col.find('surface/friction/ode'), 'fdir1', ' '.join(map(str, direction)))
         # Spring force on the slider: -k (q - q_ref); q_ref = -preload/k gives the preload at q = 0.
         joint=sub(car,'joint',name=f'measure_{side}_slide',type='prismatic')
         sub(joint,'parent','base');sub(joint,'child',f'measure_{side}_slider')

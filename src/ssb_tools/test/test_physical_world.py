@@ -83,7 +83,8 @@ def test_missing_middle_segment_is_rejected(built, tmp_path):
     assert {'rail_models_complete', 'rail_coverage'} <= failed(check(config, spec, folder/'world.sdf'))
 
 
-def test_curved_world_rejects_missing_box_and_wrong_spawn_heading(built, tmp_path):
+@pytest.fixture
+def curved_world(built, tmp_path):
     from ssb_tools.curve_dynamics import prepare
 
     _, config, spec = built
@@ -96,6 +97,11 @@ def test_curved_world_rejects_missing_box_and_wrong_spawn_heading(built, tmp_pat
     config = yaml.safe_load((folder/'capture.yaml').read_text())
     world = folder/'world.sdf'
     assert check(config, spec, world)['passed']
+    return folder, config, spec
+
+
+def test_curved_world_rejects_missing_box_and_wrong_spawn_heading(curved_world):
+    folder, config, spec = curved_world
     def mutate(root):
         car = root.find("world/model[@name='scan_car']")
         start = car.find('pose')
@@ -104,7 +110,32 @@ def test_curved_world_rejects_missing_box_and_wrong_spawn_heading(built, tmp_pat
         rails.remove(rails.find("collision[@name='right_head_0020']"))
     edit_world(folder, mutate)
     assert {'rail_boxes_match_configuration', 'rail_boxes_match_manifest',
-            'vehicle_start_matches_alignment'} <= failed(check(config, spec, world))
+            'vehicle_start_matches_alignment'} <= failed(check(config, spec, folder/'world.sdf'))
+
+
+@pytest.mark.parametrize('change', ['missing', 'wrong_axis', 'wrong_frame', 'running_wheel'])
+def test_curved_world_rejects_changed_friction_direction(curved_world, change):
+    folder, config, spec = curved_world
+
+    def mutate(root):
+        def ode(name):
+            return root.find(f".//link[@name='{name}']/collision[@name='tread_contact']/surface/friction/ode")
+        if change == 'running_wheel':
+            ET.SubElement(ode('wheel_1'), 'fdir1').text = '0 1 0'
+            return
+        friction = ode('measure_right_wheel')
+        direction = friction.find('fdir1')
+        if change == 'missing':
+            friction.remove(direction)
+        elif change == 'wrong_axis':
+            direction.text = '1 0 0'
+        else:
+            root.set('xmlns:gz', 'http://gazebosim.org/schema')
+            direction.set('gz:expressed_in', 'base')
+
+    edit_world(folder, mutate)
+    assert {'wheel_friction_directions_match_configuration', 'wheel_friction_directions_match_manifest'} <= failed(
+        check(config, spec, folder/'world.sdf'))
 
 
 @pytest.mark.parametrize('index,delta,expected', [(1, .1, 'rail_placement'), (5, .01, 'rail_placement')])

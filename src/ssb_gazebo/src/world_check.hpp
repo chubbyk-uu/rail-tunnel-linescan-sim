@@ -133,6 +133,8 @@ inline std::vector<std::string> CheckPhysicalManifest(const gz::sim::Model& car,
     [&](const gz::sim::Entity&,const auto*,const auto* parent){if(parent->Data()==rails)++boxes;return true;});
   const auto& rail_boxes=manifest.at("actual").at("rail_boxes");
   const auto curve = YAML::Load(config_text)["motion"]["curve_dynamics"];
+  const auto friction_direction =
+      curve ? curve["measuring_wheel_friction_direction"] : YAML::Node(YAML::NodeType::Undefined);
   if (curve) {
     const auto& expected = manifest.at("expected");
     const auto& nominal = expected.at("curve_dynamics");
@@ -142,6 +144,14 @@ inline std::vector<std::string> CheckPhysicalManifest(const gz::sim::Model& car,
         rail_boxes.empty() || rail_boxes != expected.at("rail_boxes"))
       fail("curved rail design differs from the manifest");
     pose_matches(car.Entity(), expected.at("vehicle_pose"), "vehicle start");
+    if (nominal.contains("measuring_wheel_friction_direction") != bool(friction_direction))
+      fail("measuring wheel friction direction differs from the manifest");
+    if (friction_direction) {
+      const std::array<double, 3> axis{0., 1., 0.};
+      if (friction_direction.as<std::array<double, 3>>() != axis ||
+          nominal.at("measuring_wheel_friction_direction") != axis)
+        fail("measuring wheel friction direction must follow its local axle (+Y)");
+    }
   } else if (boxes != 2) {
     fail("straight rail collision box set");
   }
@@ -190,6 +200,25 @@ inline std::vector<std::string> CheckPhysicalManifest(const gz::sim::Model& car,
   for(const char* side:{"left","right"})
     if(std::abs(radius(std::string("measure_")+side+"_wheel",true)-truth[std::string("odo_")+side+"_diameter_m"].as<double>()/2)>1e-12)
       fail(std::string("measuring wheel radius (")+side+"): world and truth diameter differ; regenerate the world");
+  if (friction_direction) {
+    for (const char* name :
+         {"measure_left_wheel", "measure_right_wheel", "odometer_wheel", "wheel_1", "wheel_2", "wheel_3"}) {
+      const gz::sim::Link link(car.LinkByName(ecm, name));
+      const auto entity = link.CollisionByName(ecm, "tread_contact");
+      const auto* collision = ecm.Component<gz::sim::components::CollisionElement>(entity);
+      const auto element = collision ? collision->Data().Element() : nullptr;
+      const auto surface = element ? element->FindElement("surface") : nullptr;
+      const auto friction = surface ? surface->FindElement("friction") : nullptr;
+      const auto ode = friction ? friction->FindElement("ode") : nullptr;
+      const auto direction = ode ? ode->FindElement("fdir1") : nullptr;
+      const bool defined = direction && direction->GetExplicitlySetInFile();
+      const bool measuring = std::string(name).rfind("measure_", 0) == 0;
+      if (!element || defined != measuring ||
+          (defined &&
+           (direction->GetAttributeCount() != 0 || direction->Get<gz::math::Vector3d>() != gz::math::Vector3d::UnitY)))
+        fail(std::string("friction direction of ") + name);
+    }
+  }
   // Measuring-wheel slides as recorded (preload, rate, damping, travel).
   for(const auto& [name,j]:manifest.at("expected").at("joints").items()) {
     if(name.size()<6||name.substr(name.size()-6)!="_slide")continue;

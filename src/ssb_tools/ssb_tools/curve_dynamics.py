@@ -39,7 +39,8 @@ def prepare(definition, template, output, start=None, distance=None, speed=None)
     xy, yaw, _ = alignment.frame(start)
     track = spec['track']
     curve = dict(curvature_knots=knots, start_xy_yaw=[*xy.tolist(), float(yaw)],
-                 drive_half_span_m=(track['gauge_m'] + track['head_width_m']) / 2)
+                 drive_half_span_m=(track['gauge_m'] + track['head_width_m']) / 2,
+                 measuring_wheel_friction_direction=[0, 1, 0])
     config['motion']['curve_dynamics'] = curve
     records, geometry = collision_records(alignment, spec)
     root = track_world(records, config['motion']['sample_period_s'])

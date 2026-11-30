@@ -2,13 +2,11 @@
 
 The capture configuration holds the simulation truth; the world SDF holds what Gazebo actually
 simulates. A manifest written when the world is generated records the physical assets: rail
-heightmap segments (pose, size, samples, file hash) and the vehicle's wheel radii and spring
-joints. Before a capture, and again on the archived snapshot afterwards, the world is checked
-against the configuration directly (complete two-rail coverage, placement, orientation, size,
-decoded profile per segment, wheel radii, springs) and against the manifest (file hashes).
-A configuration edited without regenerating the world is therefore rejected, and comparing
-hashes alone is never enough. The car's start pose is not part of the manifest (missions move
-it); the Gazebo plugin checks it separately. Evaluation truth only; never a reconstruction input.
+heightmap segments (pose, size, samples, file hash), wheel radii, configured friction directions
+and spring joints. Before a capture, and again on the archived snapshot afterwards, the world
+is checked against the configuration and the manifest. Curved journeys also record their
+planned start pose. For straight missions the Gazebo plugin checks the start after placement.
+The manifest belongs to simulation evaluation truth.
 """
 import argparse
 import hashlib
@@ -70,10 +68,15 @@ def describe(world_path, snapshot=None):
                 shape=next(iter(guide)).tag
                 guides[link.get('name')]=dict(shape=shape,pose=_floats(link.findtext('pose','0 0 0 0 0 0')),
                     radius=float(guide.findtext(f'{shape}/radius')),length=float(guide.findtext(f'{shape}/length','0')))
-            geometry = link.find("collision[@name='tread_contact']/geometry")
+            tread = link.find("collision[@name='tread_contact']")
+            geometry = tread.find('geometry') if tread is not None else None
             if geometry is None: continue
             kind = next(iter(geometry)).tag
             wheels[link.get('name')] = dict(shape=kind, radius=float(geometry.findtext(f'{kind}/radius')))
+            direction = tread.find('surface/friction/ode/fdir1')
+            if direction is not None:
+                wheels[link.get('name')].update(friction_direction=_floats(direction.text),
+                                               friction_direction_attributes=dict(direction.attrib))
         for joint in car.findall('joint'):
             name = joint.get('name')
             if name in SUSPENSION or name.endswith('_slide'):
@@ -156,6 +159,12 @@ def expected(config, spec):
         from .curve_track_collision import collision_records
         from .planar_alignment import PlanarAlignment
         curve = motion['curve_dynamics']
+        if 'measuring_wheel_friction_direction' in curve:
+            direction = curve['measuring_wheel_friction_direction']
+            if direction != [0, 1, 0] or not config.get('contact', {}).get('enabled'):
+                raise ValueError('measuring-wheel friction direction must follow its local axle (+Y)')
+            for prefix in MEASURING.values():
+                wheels[prefix+'_wheel'].update(friction_direction=direction, friction_direction_attributes={})
         alignment = PlanarAlignment(curve['curvature_knots'])
         start = motion['start_x_m']
         distance = motion['distance_stop']['target_m']
@@ -288,6 +297,14 @@ def check(config, spec, world_path, manifest_path=None, snapshot=None, decode=Tr
                  if n not in have['wheels'] or have['wheels'][n]['shape'] != w['shape']
                  or abs(have['wheels'][n]['radius']-w['radius']) > 1e-12]
     record('wheel_radii_match_truth', not wheel_bad, mismatched=wheel_bad)
+    if 'measuring_wheel_friction_direction' in want.get('curve_dynamics', {}):
+        def wheel_directions(wheels):
+            return {name: (wheel['friction_direction'], wheel.get('friction_direction_attributes'))
+                    for name, wheel in wheels.items() if 'friction_direction' in wheel}
+        directions = wheel_directions(have['wheels'])
+        record('wheel_friction_directions_match_configuration', directions == wheel_directions(want['wheels']))
+        record('wheel_friction_directions_match_manifest', manifest is not None and
+               directions == wheel_directions(manifest['actual']['wheels']))
     joint_bad = [n for n, j in want['joints'].items()
                  if n not in have['joints'] or any(abs(have['joints'][n][k]-v) > 1e-9*max(1., abs(v)) for k, v in j.items())]
     extra = [n for n in have['joints'] if n not in want['joints']]
