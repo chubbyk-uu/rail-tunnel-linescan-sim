@@ -31,7 +31,7 @@
 | [里程碑](MILESTONE_20M.md) / [专项诊断](MILESTONE_20M_DIAGNOSTICS.md) | 历史完整 20 m 实测与环缝/裂缝有限采样；原数据已清理 |
 | [验收协议](EVALUATION.md) / [开发守则](DEVELOPMENT_RULES.md) | 冻结、独立数据、真实网格评价、公开输入审计 |
 | [媒体](media/README.md) / [数据保留](DATA_RETENTION.md) | 视频/对比图来源与清理边界 |
-| [后续计划](ROADMAP.md) | 50 m 容量预算、重叠分段与未实现模型 |
+| [后续计划](ROADMAP.md) | 40 m S 弯资产、通车与扫描验收，以及后续长度扩展 |
 | [参考资料](design/REFERENCES.md) / [历史归档](history/README.md) | 原来源与被取代的状态/失败记录 |
 
 历史的“当前/待完成”只代表记录当时；不从归档文档复制任务命令或宣称旧路径仍可用。现行命令中的 `NEW`、`SESSION` 指需要新建或自行提供的输入，不是已有数据集。数值变更先记录新证据，不覆盖仍保留的旧失败。文档更新不意味着重新采集或新盲验。
