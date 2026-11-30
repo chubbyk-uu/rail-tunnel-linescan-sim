@@ -1,27 +1,30 @@
 // Contact-driven front wheels; scan servo reads the two spring-loaded measuring-wheel encoders only.
-#include <gz/plugin/RegisterMore.hh>
-#include <gz/sim/System.hh>
-#include <gz/sim/Model.hh>
-#include <gz/sim/Joint.hh>
-#include <gz/sim/Link.hh>
-#include <gz/sim/Util.hh>
-#include <gz/transport/Node.hh>
 #include <gz/msgs/stringmsg.pb.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <gz/plugin/RegisterMore.hh>
+#include <gz/sim/Joint.hh>
+#include <gz/sim/Link.hh>
+#include <gz/sim/Model.hh>
+#include <gz/sim/System.hh>
+#include <gz/sim/Util.hh>
+#include <gz/transport/Node.hh>
 #include <iomanip>
 #include <iostream>
 #include <vector>
+
+#include "assembly_check.hpp"
+#include "capture_progress.hpp"
+#include "control_math.hpp"
+#include "ssb_core/optix_renderer.hpp"
 #include "ssb_core/pipeline.hpp"
 #include "ssb_core/session.hpp"
-#include "ssb_core/optix_renderer.hpp"
-#include "control_math.hpp"
-#include "capture_progress.hpp"
-#include "assembly_check.hpp"
 #include "world_check.hpp"
 
 namespace ssb_gazebo {
@@ -38,6 +41,24 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
       const char* cp=std::getenv("SSB_CONFIG"),*sp=std::getenv("SSB_SESSION");
       if(!cp||!sp)throw std::runtime_error("SSB_CONFIG and SSB_SESSION required");
       config_path_=cp;session_=sp;c_=ssb::Config::Load(cp);dynamics_only_=std::getenv("SSB_DYNAMICS_ONLY")!=nullptr;
+      const auto curve = YAML::Load(c_.source_text)["motion"]["curve_dynamics"];
+      if (curve) {
+        if (!dynamics_only_ || !c_.distance_stop.Enabled())
+          throw std::runtime_error("curved alignment requires a physics-only encoder distance task");
+        start_xy_yaw_ = curve["start_xy_yaw"].as<std::array<double, 3>>();
+        drive_half_span_ = curve["drive_half_span_m"].as<double>();
+        for (const auto& knot : curve["curvature_knots"]) curvature_.push_back(knot.as<std::array<double, 2>>());
+        if (curvature_.size() < 2 || !std::isfinite(drive_half_span_) || drive_half_span_ <= 0)
+          throw std::runtime_error("invalid curved drive geometry");
+        for (std::size_t i = 0; i < curvature_.size(); ++i) {
+          const auto [station, k] = curvature_[i];
+          if (!std::isfinite(station) || !std::isfinite(k) || std::abs(k) * drive_half_span_ >= 1 ||
+              (i && station <= curvature_[i - 1][0]))
+            throw std::runtime_error("invalid curved drive curvature knots");
+        }
+      } else {
+        start_xy_yaw_[0] = c_.start_x_m;
+      }
       if (const char* topic = std::getenv("SSB_MISSION_STATUS_TOPIC"))
         status_pub_ = transport_.Advertise<gz::msgs::StringMsg>(topic);
       gz::sim::Model model(entity);base_=gz::sim::Link(model.LinkByName(ecm,"base"));base_.EnableVelocityChecks(ecm,true);
@@ -91,7 +112,11 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
         images_=CheckPhysicalManifest(car_,ecm,c_.source_text,manifest);
         SnapshotPhysical(world_path_,config_path_,images_,log_root_+"/evaluation/physical");
         // Encoder distance is relative: a world spawned elsewhere would scan the wrong place.
-        if(std::abs(gz::sim::worldPose(base_.Entity(),ecm).Pos().X()-c_.start_x_m)>1e-3)
+        const auto start = gz::sim::worldPose(base_.Entity(), ecm);
+        const auto& [x, y, yaw] = start_xy_yaw_;
+        if (std::abs(start.Pos().X() - x) > 1e-3 ||
+            (!curvature_.empty() && (std::abs(start.Pos().Y() - y) > 1e-3 ||
+                                     std::abs(std::remainder(start.Rot().Yaw() - yaw, 2 * M_PI)) > 1e-6)))
           throw std::runtime_error("vehicle start position differs between world and capture configuration");
       }
       catch(const std::exception& e){std::cerr<<"[contact] "<<e.what()<<std::endl;std::_Exit(2);}
@@ -182,6 +207,11 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
         summary["encoder_speed_m_s"]=encoder_speed_;
         summary["command_speed_m_s"]=command_speed_;
       }
+      if (!curvature_.empty()) {
+        summary["start_x"] = start_xy_yaw_[0];
+        summary["start_y"] = start_xy_yaw_[1];
+        summary["start_station_m"] = c_.start_x_m;
+      }
       ssb::WriteJsonAtomic(log_root_+"/summary.json",summary);
       if(pipeline_) {
         if(c_.distance_stop.Enabled()) pipeline_->FinishDistanceMotion(s_hat_,encoder_speed_);
@@ -258,8 +288,19 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
       }
       rates[i]=velocity->front();
     }
+    double differential = 0.;
+    if (!curvature_.empty()) {
+      // For lateral offset n, the local rail speed is centreline speed times (1 - k*n).
+      const double station = std::clamp(c_.start_x_m + s_hat_, curvature_.front()[0], curvature_.back()[0]);
+      const auto next = std::upper_bound(curvature_.begin() + 1, curvature_.end() - 1, station,
+                                         [](double s, const auto& knot) { return s < knot[0]; });
+      const auto [a, ka] = *(next - 1);
+      const auto [b, kb] = *next;
+      differential = drive_half_span_ * (ka + (kb - ka) * (station - a) / (b - a));
+    }
     for (int i=0;i<2;++i) {
-      torque_[i]=drive_controller_[i].Update(2*speed/drive_diameter_,rates[i],c_.sample_period_s);
+      const double wheel_speed = speed * (1 + (i ? differential : -differential));
+      torque_[i] = drive_controller_[i].Update(2 * wheel_speed / drive_diameter_, rates[i], c_.sample_period_s);
       drive_[i].SetForce(ecm,{torque_[i]});
     }
     return true;
@@ -284,6 +325,9 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
   ScanServo servo_;
   DistanceController distance_controller_;
   DriveController drive_controller_[2];
+  std::vector<std::array<double, 2>> curvature_;
+  std::array<double, 3> start_xy_yaw_{};
+  double drive_half_span_ = 0.;
   double encoder_speed_=0.,command_speed_=0.;
   double diameter_[2]{},drive_diameter_=0,settle_=2,counts_per_rad_=0,torque_[2]{},s_hat_=0,target_theta_=0;
   long long count_[2]{},zero_[2]{};bool started_=false,finished_=false,dynamics_only_=false;

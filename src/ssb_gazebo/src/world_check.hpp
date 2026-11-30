@@ -1,27 +1,32 @@
 #pragma once
-#include <cmath>
-#include <stdexcept>
-#include <string>
 #include <yaml-cpp/yaml.h>
+
+#include <array>
+#include <cmath>
+#include <filesystem>
 #include <gz/sim/EntityComponentManager.hh>
 #include <gz/sim/Joint.hh>
+#include <gz/sim/Link.hh>
 #include <gz/sim/Model.hh>
+#include <gz/sim/components/Collision.hh>
+#include <gz/sim/components/Geometry.hh>
 #include <gz/sim/components/JointAxis.hh>
 #include <gz/sim/components/Model.hh>
 #include <gz/sim/components/Name.hh>
-#include <gz/sim/components/Geometry.hh>
-#include <gz/sim/components/Pose.hh>
-#include <gz/sim/components/Collision.hh>
 #include <gz/sim/components/ParentEntity.hh>
-#include <gz/sim/Link.hh>
+#include <gz/sim/components/Pose.hh>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <sdf/Box.hh>
+#include <sdf/Cylinder.hh>
 #include <sdf/Geometry.hh>
 #include <sdf/Heightmap.hh>
 #include <sdf/Sphere.hh>
-#include <sdf/Cylinder.hh>
-#include <sdf/Box.hh>
-#include <filesystem>
-#include <map>
-#include <nlohmann/json.hpp>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
 #include "ssb_core/sha256.hpp"
 
 namespace ssb_gazebo {
@@ -127,9 +132,24 @@ inline std::vector<std::string> CheckPhysicalManifest(const gz::sim::Model& car,
   ecm.Each<gz::sim::components::Collision,gz::sim::components::ParentEntity>(
     [&](const gz::sim::Entity&,const auto*,const auto* parent){if(parent->Data()==rails)++boxes;return true;});
   const auto& rail_boxes=manifest.at("actual").at("rail_boxes");
-  if(boxes!=rail_boxes.size()||boxes!=2)fail("rail collision box set");
+  const auto curve = YAML::Load(config_text)["motion"]["curve_dynamics"];
+  if (curve) {
+    const auto& expected = manifest.at("expected");
+    const auto& nominal = expected.at("curve_dynamics");
+    if (nominal.at("curvature_knots") != curve["curvature_knots"].as<std::vector<std::array<double, 2>>>() ||
+        nominal.at("start_xy_yaw") != curve["start_xy_yaw"].as<std::array<double, 3>>() ||
+        nominal.at("drive_half_span_m") != curve["drive_half_span_m"].as<double>() || !listed.empty() ||
+        rail_boxes.empty() || rail_boxes != expected.at("rail_boxes"))
+      fail("curved rail design differs from the manifest");
+    pose_matches(car.Entity(), expected.at("vehicle_pose"), "vehicle start");
+  } else if (boxes != 2) {
+    fail("straight rail collision box set");
+  }
+  if (boxes != rail_boxes.size()) fail("rail collision box count");
+  std::set<std::string> names;
   for(const auto& box:rail_boxes) {
     const auto name=box.at("name").get<std::string>();
+    if (!names.insert(name).second) fail("duplicate rail box " + name);
     const auto collision=gz::sim::Link(rails).CollisionByName(ecm,name);
     if(collision==gz::sim::kNullEntity)fail("missing rail box "+name);
     const auto* g=CollisionGeometry(ecm,track,"rails",name);

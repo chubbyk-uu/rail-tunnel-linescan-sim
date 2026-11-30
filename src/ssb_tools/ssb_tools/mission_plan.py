@@ -44,6 +44,12 @@ def mission_limits(config):
                 clearance_m=max(half,fov/2+abs(mount))+margin)
 
 
+def nominal_cruise_speed(config):
+    motion, encoder, rescaler = (config[k] for k in ('motion', 'scan_encoder', 'rescaler'))
+    counts = encoder['ppr'] * encoder['edges_per_cycle'] * rescaler['multiply'] / rescaler['divide']
+    return motion['advance_per_rev_m'] * motion['line_rate_hz'] / counts
+
+
 def _travel_plan(config, start, distance, inspection_domain=True):
     start, distance = start_values(dict(start_m=start, distance_m=distance))
     if not all(math.isfinite(x) for x in (start, distance)) or distance <= 0:
@@ -62,9 +68,7 @@ def _travel_plan(config, start, distance, inspection_domain=True):
     c = copy.deepcopy(config)
     c.pop('inspection', None)
     m = c['motion']
-    e, rescaler = c['scan_encoder'], c['rescaler']
-    counts = e['ppr'] * e['edges_per_cycle'] * rescaler['multiply'] / rescaler['divide']
-    speed = m['advance_per_rev_m'] * m['line_rate_hz'] / counts
+    speed = nominal_cruise_speed(c)
     ramp = min(1., distance / speed)
     cruise = max(0., distance / speed - ramp)
     m['start_x_m'] = start

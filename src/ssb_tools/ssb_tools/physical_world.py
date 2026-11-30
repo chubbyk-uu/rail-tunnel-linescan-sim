@@ -103,7 +103,8 @@ def describe(world_path, snapshot=None):
                             axis=_floats(scan.findtext('axis/xyz', '0 0 0')),
                             axis_frame=scan.find('axis/xyz').get('expressed_in', ''))
     return dict(rails=sorted(rails, key=lambda r: r['name']), rail_boxes=sorted(boxes, key=lambda b: b['name']),
-                wheels=wheels, joints=joints, scanner_assembly=assembly,guide_bearings=guides)
+                wheels=wheels, joints=joints, scanner_assembly=assembly,guide_bearings=guides,
+                vehicle_pose=_floats(car.findtext('pose', '0 0 0 0 0 0')) if car is not None else None)
 
 
 def expected(config, spec):
@@ -147,8 +148,28 @@ def expected(config, spec):
             joints[prefix+'_slide'] = dict(stiffness=m['spring_rate_n_m'], damping=m['damping_n_s_m'],
                                           reference=-m['preload_n']/m['spring_rate_n_m'],
                                           lower=-m['travel_m'], upper=m['travel_m'])
-    return dict(settings=s, x_range_m=[x0, x1], head_y_m=head_y, head_width_m=track['head_width_m'],
-                segment_samples=SEGMENT_SAMPLES, rails=rails, rail_boxes=boxes, wheels=wheels, joints=joints,guide_bearings=guides)
+    result = dict(settings=s, x_range_m=[x0, x1], head_y_m=head_y, head_width_m=track['head_width_m'],
+                  segment_samples=SEGMENT_SAMPLES, rails=rails, rail_boxes=boxes,
+                  wheels=wheels, joints=joints, guide_bearings=guides)
+    motion = config.get('motion', {})
+    if 'curve_dynamics' in motion:
+        from .curve_track_collision import collision_records
+        from .planar_alignment import PlanarAlignment
+        curve = motion['curve_dynamics']
+        alignment = PlanarAlignment(curve['curvature_knots'])
+        start = motion['start_x_m']
+        distance = motion['distance_stop']['target_m']
+        xy, yaw, _ = alignment.frame(start)
+        if (s is not None or not config.get('contact', {}).get('enabled')
+                or not _close(alignment.stations[[0, -1]], [x0, x1])
+                or not _close([*xy, yaw], curve['start_xy_yaw'])
+                or not _close([curve['drive_half_span_m']], [head_y])
+                or not 0 < distance <= x1 - start
+                or np.max(abs(alignment.curvatures)) * head_y >= 1):
+            raise ValueError('curved dynamics must match the nominal alignment and flat contact rails')
+        result.update(curve_dynamics=curve, rail_boxes=collision_records(alignment, spec)[0],
+                      vehicle_pose=[float(xy[0]), float(xy[1]), 0., 0., 0., float(yaw)])
+    return result
 
 
 def write_manifest(world_path, config, spec):
@@ -196,6 +217,9 @@ def check(config, spec, world_path, manifest_path=None, snapshot=None, decode=Tr
            actual=have['rail_boxes'], expected=want['rail_boxes'])
     record('rail_boxes_match_manifest', manifest is not None and
            box_set_matches(have['rail_boxes'], manifest['actual'].get('rail_boxes', [])))
+    if 'curve_dynamics' in want:
+        record('vehicle_start_matches_alignment', have['vehicle_pose'] is not None and
+               _close(have['vehicle_pose'], want['vehicle_pose']))
     # Rails: complete set, both rails, coverage, placement, orientation, size, samples.
     names_want = {r['name'] for r in want['rails']}; names_have = {r['name'] for r in have['rails']}
     record('rail_models_complete', names_want == names_have, missing=sorted(names_want-names_have),

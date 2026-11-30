@@ -83,6 +83,30 @@ def test_missing_middle_segment_is_rejected(built, tmp_path):
     assert {'rail_models_complete', 'rail_coverage'} <= failed(check(config, spec, folder/'world.sdf'))
 
 
+def test_curved_world_rejects_missing_box_and_wrong_spawn_heading(built, tmp_path):
+    from ssb_tools.curve_dynamics import prepare
+
+    _, config, spec = built
+    (tmp_path/'capture.yaml').write_text(yaml.safe_dump(config))
+    (tmp_path/'spec.yaml').write_text(yaml.safe_dump(spec))
+    alignment = yaml.safe_load((ROOT/'src/ssb_tools/config/s_curve_40m.yaml').read_text())
+    folder = tmp_path/'curve'
+    result = prepare(alignment, tmp_path, folder, start=14., distance=1., speed=.15)
+    assert result['speed_m_s'] == pytest.approx(.15)
+    config = yaml.safe_load((folder/'capture.yaml').read_text())
+    world = folder/'world.sdf'
+    assert check(config, spec, world)['passed']
+    def mutate(root):
+        car = root.find("world/model[@name='scan_car']")
+        start = car.find('pose')
+        start.text = ' '.join(start.text.split()[:5] + ['0'])
+        rails = root.find("world/model[@name='track']/link[@name='rails']")
+        rails.remove(rails.find("collision[@name='right_head_0020']"))
+    edit_world(folder, mutate)
+    assert {'rail_boxes_match_configuration', 'rail_boxes_match_manifest',
+            'vehicle_start_matches_alignment'} <= failed(check(config, spec, world))
+
+
 @pytest.mark.parametrize('index,delta,expected', [(1, .1, 'rail_placement'), (5, .01, 'rail_placement')])
 def test_moved_or_rotated_segment_is_rejected(built, tmp_path, index, delta, expected):
     folder, config, spec = clone(built, tmp_path)

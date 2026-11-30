@@ -62,42 +62,60 @@ def check_support(alignment, stations, boxes, gauge, width):
     return dict(samples=int(6 * samples.size), missing=missing)
 
 
-def generate(alignment_path, spec_path, output):
-    spec = yaml.safe_load(spec_path.read_text())
-    definition = yaml.safe_load(alignment_path.read_text())
-    if definition['schema'] != 'ssb.planar_alignment.v1':
-        raise ValueError('unsupported alignment schema')
-    alignment = PlanarAlignment(definition['curvature_knots'])
+def collision_records(alignment, spec):
     track = spec['track']
     gauge, width = float(track['gauge_m']), float(track['head_width_m'])
     # Keep lateral approximation comfortably below the default guide clearance.
-    chord_limit = float(spec['robot'].get('guide_bearing_clearance_m', .0002)) / 4
+    max_chord = float(spec['robot'].get('guide_bearing_clearance_m', .0002)) / 4
+    chord_limit = float(track.get('curved_rail_chord_limit_m', max_chord))
+    if chord_limit > max_chord:
+        raise ValueError('curved rail chord limit exceeds one quarter of guide clearance')
     stations, bound, boxes = rail_boxes(alignment, gauge, width, chord_limit)
     support = check_support(alignment, stations, boxes, gauge, width)
     if support['missing']:
         raise ValueError(f'collision rail support check failed: {support}')
+    records = []
+    for name, (centres, headings, lengths) in boxes.items():
+        for i, ((x, y), yaw, length) in enumerate(zip(centres, headings, lengths)):
+            records.append(dict(name=f'{name}_head_{i:04d}', shape='box',
+                                model_pose=[0.] * 6, link_pose=[0.] * 6,
+                                pose=[float(x), float(y), -.019, 0., 0., float(yaw)],
+                                size=[float(length), width, .038]))
+    return records, dict(collision_boxes=len(records), rail_chord_bound_m=bound, gauge_m=gauge,
+                         support_check=support)
+
+
+def track_world(records, step=.001):
     root = ET.Element('sdf', version='1.9')
     world = sub(root, 'world', name='curve_track_check')
     physics = sub(world, 'physics', name='1ms', type='dart')
-    sub(physics, 'max_step_size', .001)
+    sub(physics, 'max_step_size', step)
     sub(physics, 'real_time_factor', 0)
     sub(world, 'plugin', filename='gz-sim-physics-system', name='gz::sim::systems::Physics')
     model = sub(world, 'model', name='track')
     sub(model, 'static', 'true')
     rails = sub(model, 'link', name='rails')
-    for name, (centres, headings, lengths) in boxes.items():
-        for i, ((x, y), yaw, length) in enumerate(zip(centres, headings, lengths)):
-            node = sub(rails, 'collision', name=f'{name}_head_{i:04d}')
-            sub(node, 'pose', f'{x:.12g} {y:.12g} -.019 0 0 {yaw:.12g}')
-            sub(sub(sub(node, 'geometry'), 'box'), 'size', f'{length:.12g} {width:.12g} .038')
-            friction(node)
+    for record in records:
+        node = sub(rails, 'collision', name=record['name'])
+        sub(node, 'pose', ' '.join(map(str, record['pose'])))
+        sub(sub(sub(node, 'geometry'), 'box'), 'size', ' '.join(map(str, record['size'])))
+        friction(node)
+    return root
+
+
+def generate(alignment_path, spec_path, output):
+    spec = yaml.safe_load(spec_path.read_text())
+    definition = yaml.safe_load(alignment_path.read_text())
+    if definition['schema'] != 'ssb.planar_alignment.v1':
+        raise ValueError('unsupported alignment schema')
+    records, geometry = collision_records(PlanarAlignment(definition['curvature_knots']), spec)
+    root = track_world(records)
     output.mkdir(parents=True, exist_ok=False)
     path = output / 'world.sdf'
     ET.indent(root)
     ET.ElementTree(root).write(path, encoding='unicode', xml_declaration=True)
     report = dict(schema='ssb.curve_track_collision.v1', scope='static rail-head collision and nominal support checks',
-                  collision_boxes=2 * (len(stations) - 1), rail_chord_bound_m=bound,
-                  gauge_m=gauge, sdf_bytes=path.stat().st_size, support_check=support)
+                  sdf_bytes=path.stat().st_size, **geometry)
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     return report
 

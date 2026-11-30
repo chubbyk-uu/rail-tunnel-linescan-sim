@@ -50,7 +50,7 @@ python3 -m ssb_tools.curve_geometry \
 
 ### 3. 跑通全程轮轨动力学
 
-轨头碰撞预检已实现。用等高的弦段盒按曲率布置轨顶，连接处仅延伸到覆盖转角和实际端点截面所需的长度。45 m 版本包含 192 个碰撞盒，SDF 约 86 KiB。沿左右轨的中心和靠近两侧边缘共检查 5184 个支撑点，零缺口，弦误差上界约 0.491 mm。静态世界通过 Gazebo 1000 步加载检查，本机包含启动耗时约 2.17 s，进程峰值约 186 MiB。正式通车需继续把弯轨分段和切向纳入 Python 与 Gazebo 的启动核验，更新当前按世界 `X` 核对起点和左右轮等速的逻辑，再挂载车辆实测。
+轨头碰撞采用等高弦段盒，接缝仅延伸到覆盖转角和端点截面所需的长度。45 m 施工段的基线包含 192 个碰撞盒，静态 SDF 约 86 KiB，5184 个支撑点零缺口，弦误差上界 0.491 mm。基线通过 Gazebo 1000 步静态加载，本机包含启动耗时约 2.17 s，进程峰值约 186 MiB。
 
 ```bash
 python3 -m ssb_tools.curve_track_collision \
@@ -59,9 +59,24 @@ python3 -m ssb_tools.curve_track_collision \
   --output local_data/stage_b/s_curve_40m_collision_NEW
 ```
 
-1. 将车辆生成位姿和启动检查从世界 `X` 改为线路里程加局部朝向。按现有轨距与实际驱动轮接触跨度估算双轮目标速度。以约 1.50 m 轮距和 0.20 m/s 的中心线速度估算，30 m 等半径弯上的内外轮约为 0.195 / 0.205 m/s，过反弯时交换。根据实际轮轨侧向约束核对打滑和导向接触，再确定控制参数。
-2. 保持双测量轮编码器计量，检查其名义中心线进度与扫描相位在正反弯中的连续性。以公开线路和编码器驱动任务规划及控制，Gazebo 真值用于隔离的通车与停车复核。
-3. 先低速、仅动力学通行整个 S 弯，再验证 0.20 m/s 的名义任务。覆盖直入弯、反弯、出弯和停车，保存轮速、接触、车体姿态、滑移迹象及编码器进度。参考 [机械模型与轮轨验证](design/MECHANICS.md)。
+纯动力学入口按里程和切向放置车辆。Python 由线路和轨头规格重算碰撞盒，Gazebo 核对实际加载的几何与起点。控制器用两个测量轮的编码器估计里程，插值名义曲率并计算内外轮速度。1.508 m 的驱动轮跨度对应 R30、0.20 m/s 时约 0.195 / 0.205 m/s，反弯时两轮交换。独立验算读取归档配置和真值复核车辆、轨道与停车。
+
+```bash
+run=local_data/stage_b/s_curve_40m_dynamics_NEW
+python3 -m ssb_tools.curve_dynamics \
+  --alignment src/ssb_tools/config/s_curve_40m.yaml \
+  --demo local_data/stage_b/contact_demo_buffered --output "$run" --speed 0.15
+bash tools/run_contact_dynamics.sh "$run/physics" "$run/capture.yaml" "$run/world.sdf" \
+  >"$run/physics.log" 2>&1
+python3 -m ssb_tools.validate_curve_dynamics "$run/physics_dynamics" \
+  --report "$run/validation.json"
+```
+
+几何和车辆包约 596 KiB。可用 `--start 10 --distance 1` 复现弯内起步。验算采用逐毫秒的接触与编码器记录，支持无损压缩的 CSV。运行记录按 [数据保留](DATA_RETENTION.md) 管理。
+
+0.15 m/s 的 40 m 通车通过。纵向滑移 P99 为 0.824 mm/s，最大值 2.033 mm/s，实际中心线终点偏差 +1.181 mm，最大侧向偏移 2.456 mm。正反弯测量轮速度差符号正确。降速同时降低扫描频率，保留每圈 0.60 m 进尺。该次运行进程峰值约 297 MiB，命令用时约 146 s，含停车后剩余仿真迭代。
+
+0.20 m/s 的 40 m 基线完成停车，编码器停在 39.999901 m，实际中心线终点偏差 +1.293 mm。测量轮纵向滑移 P99 为 1.111 mm/s，超过沿用的 1.000 mm/s 判据。12 m 反弯对照加密至 280 和 364 个碰撞盒后，P99 分别为 1.085 和 1.066 mm/s。暂保留 192 盒基线。基线进程峰值约 297 MiB，命令用时约 108 s，含停车后剩余仿真迭代。
 
 **通过条件**：全程通车、连续计量、可停稳。无卡车、脱轨、接触跳变或分段连接引入的异常冲击。车体与扫描头的姿态、偏移和净空范围进入下一阶段成像预检。
 

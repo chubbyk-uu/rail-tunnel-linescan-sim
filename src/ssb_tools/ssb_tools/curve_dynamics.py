@@ -1,0 +1,74 @@
+"""Prepare a physics-only vehicle journey on the nominal curved rail heads."""
+import argparse
+import json
+import math
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+import yaml
+
+from .curve_track_collision import collision_records, track_world
+from .mission_plan import nominal_cruise_speed, plan
+from .physical_world import spec_for, write_manifest
+from .planar_alignment import PlanarAlignment
+from .stage_b_robot import make_robot
+
+
+def prepare(definition, template, output, start=None, distance=None, speed=None):
+    if definition['schema'] != 'ssb.planar_alignment.v1':
+        raise ValueError('unsupported alignment schema')
+    knots = definition['curvature_knots']
+    alignment = PlanarAlignment(knots)
+    lo, hi = definition['target_m']
+    start = lo if start is None else start
+    distance = hi - start if distance is None else distance
+    source = template / 'capture.yaml'
+    config = yaml.safe_load(source.read_text())
+    spec = spec_for(source)
+    if not config.get('contact', {}).get('enabled'):
+        raise ValueError('a contact dynamics template is required')
+    config['truth'].pop('track_irregularity', None)
+    config['render'].pop('optical_scene', None)
+    config['tunnel'].update(zip(('x_min_m', 'x_max_m'), alignment.stations[[0, -1]].tolist()))
+    config['mission']['inspection_x_m'] = [lo, hi]
+    if speed is not None:
+        if not math.isfinite(speed) or speed <= 0:
+            raise ValueError('speed must be finite and positive')
+        config['motion']['line_rate_hz'] *= speed / nominal_cruise_speed(config)
+    config, task = plan(config, start, distance)
+    xy, yaw, _ = alignment.frame(start)
+    track = spec['track']
+    curve = dict(curvature_knots=knots, start_xy_yaw=[*xy.tolist(), float(yaw)],
+                 drive_half_span_m=(track['gauge_m'] + track['head_width_m']) / 2)
+    config['motion']['curve_dynamics'] = curve
+    records, geometry = collision_records(alignment, spec)
+    root = track_world(records, config['motion']['sample_period_s'])
+    output.mkdir(parents=True, exist_ok=False)
+    car = make_robot(output, config, spec)
+    x, y, yaw = curve['start_xy_yaw']
+    car.find('pose').text = f'{x} {y} 0 0 0 {yaw}'
+    root.find('world').append(car)
+    ET.indent(root)
+    world = output / 'world.sdf'
+    ET.ElementTree(root).write(world, encoding='unicode', xml_declaration=True)
+    (output / 'capture.yaml').write_text(yaml.safe_dump(config, sort_keys=False))
+    (output / 'spec.yaml').write_text(yaml.safe_dump(spec, sort_keys=False))
+    write_manifest(world, config, spec)
+    return dict(start_station_m=start, distance_m=distance, speed_m_s=task['speed_m_s'],
+                world_bytes=world.stat().st_size, **geometry)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('alignment', 'demo', 'output'):
+        parser.add_argument('--' + name, required=True, type=Path)
+    parser.add_argument('--start', type=float)
+    parser.add_argument('--distance', type=float)
+    parser.add_argument('--speed', type=float, help='centreline cruise speed in m/s, preserving scan advance per turn')
+    args = parser.parse_args()
+    definition = yaml.safe_load(args.alignment.read_text())
+    print(json.dumps(prepare(definition, args.demo, args.output, args.start, args.distance, args.speed), indent=2))
+
+
+if __name__ == '__main__':
+    main()
