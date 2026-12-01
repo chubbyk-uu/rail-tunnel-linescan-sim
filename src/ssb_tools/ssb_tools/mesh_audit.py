@@ -62,9 +62,10 @@ def _probe_edges(work):
         dirs = targets-origins; dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
         to_backing = (st['backing_radius']-1e-6)/np.hypot(dirs[:, 1], dirs[:, 2])
         ang = np.arctan2(targets[:, 1], targets[:, 2]-axis_z)
+        if ang.max() - ang.min() > math.pi:
+            ang = np.where(ang < 0, ang + 2*math.pi, ang)
         xs = range(int(math.floor(targets[:, 0].min()/CELL_X))-2, int(math.floor(targets[:, 0].max()/CELL_X))+3)
         a_lo, a_hi = int(math.floor(ang.min()/CELL_A))-1, int(math.floor(ang.max()/CELL_A))+1
-        if a_hi-a_lo > bins/2: a_lo, a_hi = a_hi-bins, a_lo   # wrapped near +/- pi
         cand = sorted({k for ix in xs for ia in range(a_lo, a_hi+1) for k in grid.get((ix, ia % bins), ())})
         hit = np.full(len(targets), math.inf)
         if cand:

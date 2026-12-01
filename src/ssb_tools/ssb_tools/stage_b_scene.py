@@ -121,11 +121,12 @@ def resource_plan(config, spec):
 
 
 class Mesh:
-    def __init__(self, path, counters, limits, uv_domain=None):
+    def __init__(self, path, counters, limits, uv_domain=None, *, optical_only=False):
         self.out = Path(path).open('w')
         self.vertices = self.faces = 0
         self.counters, self.limits = counters, limits
         self.uv_domain=uv_domain
+        self.position_indices = {} if optical_only else None
         self.out.write('# Stage B metric geometry, inward tunnel surfaces\n')
 
     def quad(self, points):
@@ -137,6 +138,9 @@ class Mesh:
         # Triangle patches arrived with a repeated fourth corner. It was never
         # used by a face but still consumed the scene vertex budget and OBJ I/O.
         selected = [points[k] for k in corners]
+        if self.position_indices is not None:
+            self.indexed_faces(selected, faces)
+            return
         if (self.counters['vertices'] + len(selected) > self.limits['max_scene_vertices'] or
                 self.counters['triangles'] + len(faces) > self.limits['max_mesh_triangles']):
             raise ValueError('scene geometry resource budget exceeded')
@@ -168,6 +172,27 @@ class Mesh:
         self.vertices += len(selected)
         self.faces += len(faces)
         self.counters['vertices'] += len(selected)
+        self.counters['triangles'] += len(faces)
+
+    def indexed_faces(self, points, faces):
+        # OptiX computes normals and continuous (s, q) from positions. Reuse
+        # exactly the coordinates that the visual OBJ would serialize.
+        keys = ['%.9f %.9f %.9f' % tuple(p) for p in points]
+        new = dict.fromkeys(key for key in keys if key not in self.position_indices)
+        if (self.counters['vertices'] + len(new) > self.limits['max_scene_vertices'] or
+                self.counters['triangles'] + len(faces) > self.limits['max_mesh_triangles']):
+            raise ValueError('scene geometry resource budget exceeded')
+        for key in new:
+            self.vertices += 1
+            self.position_indices[key] = self.vertices
+            self.out.write('v ' + key + '\n')
+        indices = [self.position_indices[key] for key in keys]
+        for a, b, c in faces:
+            if len({indices[a], indices[b], indices[c]}) != 3:
+                raise ValueError('degenerate indexed mesh triangle')
+            self.out.write(f'f {indices[a]} {indices[b]} {indices[c]}\n')
+        self.faces += len(faces)
+        self.counters['vertices'] += len(new)
         self.counters['triangles'] += len(faces)
 
     def close(self):
@@ -256,7 +281,7 @@ def wiggle(rng, spec):
     return lambda s: sum(a*math.sin(2*math.pi*s/lam+ph) for lam,ph in zip(w['wavelengths_m'],phases))
 
 
-def make_meshes(out, config, spec):
+def make_meshes(out, config, spec, *, optical_only=False):
     """Lining panels plus rounded, chamfered caulking grooves with mortar filler.
 
     Cross-section across a joint (depth outward from the lining radius r): panel -> fillet ->
@@ -277,7 +302,10 @@ def make_meshes(out, config, spec):
     profile, t = lip_profile(g, c, rho, fsteps)
     h = g+c; outer = h+t          # panel boundary distance from the joint centre line
     seal = 2*(r+D+G)*(1-math.cos(step/2))+1e-5
-    edge_radius = r+D+G+seal
+    # Only the backing is hidden. Its closest chord must still sit behind
+    # the most recessed slot surface, including the original overlap.
+    backing_step = math.radians(4) if optical_only else step
+    edge_radius = (r+D+G+seal)/math.cos(backing_step/2) if optical_only else r+D+G+seal
     if 2*outer/r >= math.radians(min(p['angles_deg'])):
         raise ValueError('joint wider than a panel')
     rng = np.random.default_rng(spec['seed']+7)
@@ -285,7 +313,7 @@ def make_meshes(out, config, spec):
     # panels.obj (material 0) also carries the rounded lips/chamfers: they are the segment's own
     # concrete, continuous in texture, normal map and cracks. joints.obj: groove walls/floor (1);
     # filler.obj: mortar (2); gap.obj: dark gasket/void behind the contact gap (3).
-    top, groove, fill, gap = (Mesh(out/name, counters, spec['resources'],(lo,hi,zc))
+    top, groove, fill, gap = (Mesh(out/name, counters, spec['resources'],(lo,hi,zc), optical_only=optical_only)
                               for name in ('panels.obj','joints.obj','filler.obj','gap.obj'))
     panels, joints = [], []
     INF = float('inf')
@@ -592,7 +620,7 @@ def make_meshes(out, config, spec):
 
     try:
         # Opaque lining behind all slot floors: closes crossings, no renderer fallback.
-        cylinder_strip(groove,lo,hi,-math.pi,math.pi,edge_radius,zc,step)
+        cylinder_strip(groove,lo,hi,-math.pi,math.pi,edge_radius,zc,backing_step)
         for ring, R in rings.items():
             if ring in ring_joints: ring_joint(ring)
             for index, L in enumerate(R['longs']):

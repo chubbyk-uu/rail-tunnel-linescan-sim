@@ -310,6 +310,29 @@ def test_production_joints_are_all_filled(tmp_path,inputs):
     assert geometry['joint_state_counts']=={'filled':len(geometry['joints']),'unfilled':0,'damaged':0}
 
 
+def test_indexed_optical_mesh_preserves_visible_faces(tmp_path, inputs):
+    from ssb_tools.mesh_audit import load
+
+    config, spec = inputs
+    config['tunnel'].update(x_min_m=0, x_max_m=2.4)
+    indexed_folder = tmp_path / 'indexed'
+    indexed_folder.mkdir()
+    visual = make_meshes(tmp_path, config, spec)
+    indexed = make_meshes(indexed_folder, config, spec, optical_only=True)
+
+    def visible(folder, backing_radius):
+        vertices, triangles, materials = load(folder)
+        points = vertices[triangles]
+        radii = np.hypot(points[:, :, 1], points[:, :, 2] - config['tunnel']['axis_z_m'])
+        keep = radii.min(axis=1) < backing_radius - 1e-6
+        return points[keep], materials[keep]
+
+    for a, b in zip(visible(tmp_path, visual['opaque_backing_radius_m']),
+                    visible(indexed_folder, indexed['opaque_backing_radius_m'])):
+        np.testing.assert_array_equal(a, b)
+    assert indexed['vertices'] < visual['vertices'] / 2
+
+
 def test_joint_profile_states_and_filler_geometry(tmp_path,inputs):
     config,spec = inputs
     # Exercise the retained unfilled/damaged code paths with the former development ratios.
@@ -361,13 +384,15 @@ def test_lip_profile_is_tangent():
     assert np.all(np.diff(ang)>=-1e-9)                             # convex lip: monotonic turning
 
 
-def test_production_lining_has_no_light_leaks(tmp_path,inputs):
+@pytest.mark.parametrize('angular_step', (.5, .8))
+def test_production_lining_has_no_light_leaks(tmp_path, inputs, angular_step):
     # Two ring joints with all their crossings: panels, lips, walls, filler and crossing patches
     # must close the lining; the backing behind it may never be visible from the tunnel.
     import json,subprocess,sys
     config,spec = inputs
     config['tunnel'].update(x_min_m=0,x_max_m=3.6)   # also an end exactly on a ring boundary
-    make_meshes(tmp_path,config,spec)
+    spec['panels']['angular_step_deg'] = angular_step
+    make_meshes(tmp_path, config, spec, optical_only=angular_step == .8)
     # A fresh single-threaded process may fork its probe workers safely.
     subprocess.run([sys.executable,'-m','ssb_tools.mesh_audit',str(tmp_path),'--output',str(tmp_path/'audit.json')],
                    capture_output=True)

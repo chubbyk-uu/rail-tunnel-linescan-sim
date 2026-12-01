@@ -147,6 +147,9 @@ StageBAssets::StageBAssets(const Config& c) {
   Need(lamp_width==0 || light_samples==4,"rectangular COB requires four quadrature points");
   max_radius=c.tunnel_radius_m;
   tunnel_radius=surface.at("tunnel").at("radius_m");tunnel_axis_z=surface.at("tunnel").at("axis_z_m");
+  // Curved optics uses indexed source meshes and also enforces the separate
+  // localized-triangle budget while splitting into 125 mm slabs.
+  const size_t source_triangle_limit = curve_frames.empty() ? 800000 : 1600000;
   for(const auto& mesh:scene.at("meshes")) {
     auto p=verified(mesh);std::ifstream in(p);std::string line;
     const unsigned base=vertices.size();const unsigned material=mesh.at("material");
@@ -163,7 +166,7 @@ StageBAssets::StageBAssets(const Config& c) {
         Need(a>0&&b>0&&d>0&&std::max({a,b,d})<=vertices.size()-base,"invalid OBJ indices");
         triangles.push_back({base+a-1,base+b-1,base+d-1});face_material.push_back(material);
       }
-      Need(vertices.size()<=1600000&&triangles.size()<=800000,"optical geometry exceeds budget");
+      Need(vertices.size() <= 1600000 && triangles.size() <= source_triangle_limit, "optical geometry exceeds budget");
     }
   }
   Need(!triangles.empty() && max_radius<c.tunnel_radius_m+.1,"empty/invalid optical geometry");

@@ -183,6 +183,32 @@ bash tools/ssb_runtime.sh bash -c '
 
 **首版资产交付条件**：独立资产包可加载、全程名义通车通过、覆盖预检的声明网格无漏扫、计划的双圈接缝点有支撑，少量真实渲染通过上述检查。小样本和报告用于确认资产与成像链。实际 40 m 采集的逐像素覆盖和几何精度在下一阶段验收。
 
+#### 全长详细板缝
+
+45 m 光学网格保留 3 mm 倒角、10 mm 槽、1 mm 圆角、填砂浆和交叉搭接。OptiX 用索引共享重复顶点，按三角面计算法线并从线路求纹理坐标。隐藏背衬使用 4° 采样，半径按弦高补偿，保持在槽底与止水垫之后。处于直线段的 2 m 光学块省去内部细分，弯道仍按 125 mm 切分，分块重叠仍为 10 µm。
+
+0.8° 周向采样的名义弦高为 67 µm。源 OBJ 合计 745,560 顶点、1,105,241 个三角面、约 51 MiB，24 个运行分块共 1,857,043 个三角面。索引弯道源网格有独立的 160 万三角面上限，160 万源顶点和 240 万运行三角面上限继续生效。0.5° 方案能生成并通过源网格审计，运行时切分超预算。
+
+源网格漏光审计检查 229,179 条边，每条 60 条射线，零漏光。首次报告在 ±180° 换边处报出 76 条异常。3.6 m 夹具证实旧审计把跨界角度区间算反，修复后复跑同一网格与原门限通过。
+
+325 行全长小样渲染约 1.18 s，加载和自检在内约 4.73 s，进程峰值约 1.92 GiB。跨块及底部换边另取 1,032 行，64 行和 91 行两种批次的图像、命中坐标逐字节一致。移除背衬的渲染对照无无效射线，13 个像素有 1–2 DN 变化，记录的命中坐标相同。5,213 个远离板缝的纹理探测点，与同姿态平滑衬砌参考图的平均绝对差为 0.064 DN，沿程、周向翻转对照分别为 15.08 和 12.60 DN。
+
+入口独立标靶重标定后，留出条纹最大误差 0.026 px，平场变异系数 0.353%。用新标定在名义壁面复算两端各超扫 0.6 m 的几何覆盖，声明网格零缺测。全长小样反弯处出现 4 个零码值，关闭投影阴影后有 1 个恢复，禁用灯光着色的反照率对照中 4 个均恢复。正式采集需核查这些位置能否由相邻圈提供有效观测。
+
+可复用上一节的施工域配置、材质配方和通车轨迹生成网格并运行源网格审计。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+p=local_data/stage_b/s_curve_coverage_preflight
+d=local_data/stage_b/s_curve_detailed_NEW
+OPENBLAS_NUM_THREADS=1 python3 tools/integration/curve_preflight_scene.py \
+  --config "$p/full_capture.yaml" --alignment src/ssb_tools/config/s_curve_40m.yaml \
+  --surface "$p/surface/surface.json" --template local_data/stage_b/contact_demo_buffered \
+  --joint-spec src/ssb_tools/config/stage_b_scene.yaml --angular-step-deg 0.8 --output "$d"
+OPENBLAS_NUM_THREADS=1 python3 -m ssb_tools.mesh_audit "$d" --output "${d}_audit.json"
+```
+
 ### 5. 实现弯道分段重建并验收 40 米
 
 1. D1 将双轮编码器里程和测量标定映射到名义中心线，按 `s,q` 展开。D2/D3 使用弯道的局部位姿、同一个公开线路坐标和跨段约束；保留整圈有效支撑、共享深度、原图溯源以及独立真值隔离。先验证含反弯点的小样本和直线对照，再扩大规模。
