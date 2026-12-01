@@ -21,6 +21,7 @@ class OptixRenderer final : public RowRenderer {
   nlohmann::json Describe() const override;
   nlohmann::json EvaluationAssets() const override;
   nlohmann::json SelfCheck() override;
+  nlohmann::json SelfCheckAt(const PoseSample* pose);
 
  private:
   struct Impl;

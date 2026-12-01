@@ -39,7 +39,8 @@ int main(int argc,char** argv) {
     auto c=ssb::Config::Load(config_path);ssb::OptixRenderer renderer(c,ssb::DefaultPtxPath(),c.batch_rows);
     if(centered_bench && (speed!=0 || omega!=0))
       throw std::runtime_error("calibration fixture requires stationary optical targets");
-    auto check=renderer.SelfCheck();std::ofstream pgm,hit_file;
+    auto check = renderer.SelfCheckAt(poses.empty() ? nullptr : &poses.front());
+    std::ofstream pgm, hit_file;
     if(!output.empty()) {
       if(std::filesystem::exists(output)) throw std::runtime_error("probe output exists");
       std::filesystem::create_directories(output);

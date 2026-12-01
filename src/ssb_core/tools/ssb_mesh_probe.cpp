@@ -176,6 +176,12 @@ int main(int argc, char** argv) {
       if (column >= static_cast<unsigned>(config.width)) throw std::runtime_error("column outside detector");
       tangents.push_back(config.PixelTangent(column));
     }
+    if (std::filesystem::exists(folder / "tangents.bin")) {
+      tangents = ReadBinary<double>(folder / "tangents.bin");
+      if (tangents.size() != columns.size() ||
+          std::any_of(tangents.begin(), tangents.end(), [](double v) { return !std::isfinite(v) || std::abs(v) > 1.; }))
+        throw std::runtime_error("invalid detector ray tangents");
+    }
     std::vector<ProbeRay> rays;
     rays.reserve(poses.size() * columns.size());
     for (const auto& row : poses) {

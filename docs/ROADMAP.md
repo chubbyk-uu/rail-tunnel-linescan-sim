@@ -137,7 +137,7 @@ bash tools/ssb_runtime.sh bash -c '
 
 左弯、反弯和右弯各渲染两个扫描圈的小样。每圈沿 240° 扫描角等间隔取 360 行，每行保留 4096 个原始探测列。每组另取 384 行原编码器行距的裂缝特写。三个窗口的相邻圈按同一扫描角比较，最小沿程重叠分别为 175.5、232.8 和 175.6 mm。概览样本的 8 位码值范围为 2–185，各窗均无 0 或 255 码值。64 行和 91 行分批生成的原始灰度图与命中数据逐字节一致。关闭阴影的对照在三个窗口分别改变 448、2 和 217 个像素，最大变化 30 DN。
 
-工作场景为 14 个光学分块、2053677 个分块后三角面。3312 行小样本机渲染约 3.45 s，含准备和校验的命令耗时约 11 s，峰值进程内存约 1.94 GiB，输出约 26 MiB。完整 40 m 光学资产、弯道光度标定与同一壁面周向坐标下的 240° 覆盖验收属于后续验证。
+工作场景为 14 个光学分块、2053677 个分块后三角面。3312 行小样本机渲染约 3.45 s，含准备和校验的命令耗时约 11 s，峰值进程内存约 1.94 GiB，输出约 26 MiB。
 
 ```bash
 bash tools/ssb_runtime.sh bash -c '
@@ -147,6 +147,37 @@ bash tools/ssb_runtime.sh bash -c '
     --dynamics local_data/stage_b/s_curve_friction_v1/nominal/run_dynamics \
     --demo local_data/stage_b/contact_demo_buffered \
     --output local_data/stage_b/s_curve_optical_samples_NEW
+'
+```
+
+#### 全长平滑衬砌、独立标定与首尾超扫
+
+在施工域 −2.5–42.5 m 生成带全长混凝土材质的平滑衬砌，复用 5.5–30.5 m 范围内已有的裂缝布置。入口直线段 `s=1 m` 的独立标靶与全长光学配置配对，留出条纹最大误差为 0.024 px，校正后平场变异系数为 0.353%，有效探测列占 98.58%。
+
+将三次 Gazebo 通车的实际车体姿态和扫描相位送入 OptiX，用标定后连续有效探测列的反算射线，在固定壁面角 −120° 至 120°、沿程 0–40 m 上统计覆盖。预检网格为 2 mm × 0.25°，共 19,220,000 个格点。
+
+| 动力学行程 | 零覆盖格点 | 入口最大缺口 | 出口最大缺口 |
+| --- | ---: | ---: | ---: |
+| 0–40 m | 19,453 | 80.2 mm | 179.1 mm |
+| −0.6–40.6 m | 0 | 0 | 0 |
+| −1.2–41.2 m | 0 | 0 | 0 |
+
+保留两端各 0.6 m 作为后续采集的超扫方案，固定成图范围仍为 0–40 m。该行程通过通车验收，纵向滑移 P99 为 0.266 mm/s。同壁面角的双圈最小沿程重叠为 168.8 mm，左外弯、反弯、右外弯分别为 168.8、171.5、168.8 mm。
+
+用实际姿态在入口、左弯、反弯、右弯和出口渲染 325 行。全长场景含 24 个光学块、620,632 个分块后三角面，渲染约 1.01 s，含场景加载和自检约 4.66 s，进程峰值约 1.61 GiB，8 位码值范围为 8–198。16,195 个材质贴片按既有显存预算核对源纹理、贴片和遮罩的实际字节数。45 m 详细板缝网格在生成接点时触及几何资源上限，需先降低网格规模，再复验板缝、漏光和跨块命中。正式编码器采集、0.2 mm 输出覆盖和固定接缝点验收仍待完成。
+
+已有名义弯道 OBJ、归档超扫通车与配对标定时，可用下列命令复算覆盖。更换 `--dynamics` 可复测其他超扫距离。
+
+```bash
+bash tools/ssb_runtime.sh bash -c '
+  source /opt/ros/jazzy/setup.bash
+  source install/setup.bash
+  d=local_data/stage_b/s_curve_coverage_preflight
+  OPENBLAS_NUM_THREADS=1 python3 tools/integration/curve_wall_coverage.py \
+    --dynamics "$d/one_turn/run_dynamics" \
+    --wall local_data/stage_b/s_curve_40m_nominal_geometry/wall.obj \
+    --calibration "$d/calibration.json" --optical-config "$d/optics/capture.yaml" \
+    --output "${d}_recheck"
 '
 ```
 

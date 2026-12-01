@@ -63,6 +63,7 @@ SurfaceRecipe::SurfaceRecipe(const std::filesystem::path& path,const nlohmann::j
   Need(grid.core>0&&grid.core<=2048&&grid.gutter>=1&&grid.gutter<=16&&grid.nx>0&&grid.pixel_x>0&&grid.pixel_q>0&&
        std::isfinite(grid.dx)&&std::isfinite(grid.dq)&&grid.dx>0&&grid.dq>0,"grid dimensions");
   Need(std::isfinite(grid.guide_x0)&&std::isfinite(grid.guide_q0)&&std::isfinite(grid.guide_step)&&grid.guide_step>0&&grid.patch_side>=2&&grid.patch_side<=1024,"guide dimensions");
+  const size_t budget = s.at("resources").value("gpu_source_budget_bytes", size_t(4ull << 30));
   for(const auto& e:r.at("sources")){
     // Square legacy recipes carry "side"; multi-source recipes carry width/height.
     int w=e.contains("width")?e.at("width").get<int>():e.at("side").get<int>();
@@ -70,26 +71,32 @@ SurfaceRecipe::SurfaceRecipe(const std::filesystem::path& path,const nlohmann::j
     double width=e.at("source_width_m");
     Need(w>1&&w<=16384&&h>1&&h<=16384&&std::isfinite(width)&&width>0,"source dimensions");
     size_t n=size_t(w)*h*sizeof(SurfaceTexel);
-    Need(source_bytes+n<=s.at("resources").value("gpu_source_budget_bytes",size_t(4ull<<30)),"source budget exceeded");
+    Need(source_bytes + n <= budget, "source budget exceeded");
     maps_.push_back(std::make_unique<Mapping>(resolve(e,rp.parent_path()),n,e.at("sha256")));
     sources.push_back({static_cast<const SurfaceTexel*>(maps_.back()->data),w,h,width/w});source_bytes+=n;
   }
   Need(!sources.empty()&&sources.size()<=8,"source count");
-  for(const auto& p:r.at("placements")){
+  const auto& placements = r.at("placements");
+  Need(placements.is_array() && !placements.empty() && placements.size() <= 65535, "patch count");
+  alpha_bytes = placements.size() * size_t(grid.patch_side) * grid.patch_side;
+  const size_t recipe_bytes = source_bytes + alpha_bytes + placements.size() * sizeof(RecipePatch);
+  Need(recipe_bytes <= budget, "source and patch budget exceeded");
+  for (const auto& p : placements) {
     auto m=p.at("source_matrix");RecipePatch item={p.at("left"),p.at("top"),p.at("material"),m[0][0],m[0][1],m[1][0],m[1][1],p.at("source_offset_m")[0],p.at("source_offset_m")[1]};
     Need(item.source>=0&&item.source<int(sources.size())&&std::isfinite(item.ox)&&std::isfinite(item.oq),"patch source/offset");
     Need(std::abs(item.m00)<=1&&std::abs(item.m01)<=1&&std::abs(item.m10)<=1&&std::abs(item.m11)<=1&&item.m00*item.m00+item.m01*item.m01==1&&item.m10*item.m10+item.m11*item.m11==1&&item.m00*item.m10+item.m01*item.m11==0,"orientation must be orthogonal");
     patches.push_back(item);
   }
-  Need(!patches.empty()&&patches.size()<=10000,"patch count");
-  auto e=r.at("alpha");alpha_bytes=patches.size()*size_t(grid.patch_side)*grid.patch_side;
+  auto e = r.at("alpha");
   maps_.push_back(std::make_unique<Mapping>(resolve(e,rp.parent_path()),alpha_bytes,e.at("sha256")));
   alpha=static_cast<const unsigned char*>(maps_.back()->data);
   if(r.contains("macro")&&!r.at("macro").is_null()){
     auto m=r.at("macro");macro={nullptr,m.at("width"),m.at("height"),m.at("origin_xq_m")[0],m.at("origin_xq_m")[1],m.at("pitch_m"),m.at("scale")};
     Need(macro.width>1&&macro.height>1&&macro.width<=65536&&macro.height<=65536&&macro.pitch>0&&macro.scale>0&&
          std::abs(macro.height*macro.pitch-grid.period)<1e-6,"macro dimensions");
-    maps_.push_back(std::make_unique<Mapping>(resolve(m,rp.parent_path()),size_t(macro.width)*macro.height*2,m.at("sha256")));
+    const size_t macro_bytes = size_t(macro.width) * macro.height * sizeof(uint16_t);
+    Need(recipe_bytes + macro_bytes <= budget, "source, patch and macro budget exceeded");
+    maps_.push_back(std::make_unique<Mapping>(resolve(m, rp.parent_path()), macro_bytes, m.at("sha256")));
     macro.data=static_cast<const uint16_t*>(maps_.back()->data);
   }
 }

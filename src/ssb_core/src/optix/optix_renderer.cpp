@@ -604,7 +604,9 @@ nlohmann::json OptixRenderer::EvaluationAssets() const {
           {"scene_sha256",a.scene_hash},{"surface_sha256",a.surface_hash},{"defects_sha256",a.defect_hash}};
 }
 
-nlohmann::json OptixRenderer::SelfCheck() {
+nlohmann::json OptixRenderer::SelfCheck() { return SelfCheckAt(nullptr); }
+
+nlohmann::json OptixRenderer::SelfCheckAt(const PoseSample* pose) {
   auto& s = *impl_;
   const Config& c = s.config;
   // A one-row probe reuses the renderer and textures. Its columns and buffers
@@ -668,6 +670,7 @@ nlohmann::json OptixRenderer::SelfCheck() {
     job.pose.z = c.base_reference_z_m;
     job.pose.yaw = frame.heading;
   }
+  if (pose) job.pose = *pose;
   std::vector<uint8_t> pixels;
   std::vector<double> hits;
   Render({job}, pixels, hits);
