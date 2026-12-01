@@ -85,6 +85,33 @@ def observe(hits, pixels, detector, point, sequences):
                 sequences=sequences[[lo, hi]].tolist(), raw_columns=cols.tolist())
 
 
+def scene_for_comparison(config_path, expected_sha):
+    config = yaml.safe_load(config_path.read_text())
+    path = config_path.parent / config['render']['optical_scene']
+    if sha256_file(path) != expected_sha:
+        raise ValueError('optical scene differs from its recorded identity')
+    scene = read_json(path)
+    defects = scene['defects']
+    defect_path = path.parent / defects['file']
+    if sha256_file(defect_path) != defects['sha256']:
+        raise ValueError('defect manifest differs from its recorded identity')
+    defect_content = read_json(defect_path)
+    defect_content.pop('preparation_peak_rss_bytes', None)
+    for entry in defect_content.get('inputs', {}).values():
+        entry.pop('file', None)
+    # Index arrays and source snapshot hashes survive regeneration into a new directory.
+    defects.pop('sha256')
+    defects['content'] = defect_content
+    meshes = scene['meshes']
+    has_bevels = any(mesh.get('bevel_face_count', 0) > 0 for mesh in meshes)
+    for mesh in meshes:
+        mesh.pop('bevel_face_count', None)
+    for entry in meshes + [scene[name] for name in ('surface', 'defects', 'filler') if name in scene]:
+        # The evaluated renderer verified these content hashes when loading.
+        entry.pop('file')
+    return scene, has_bevels
+
+
 def run(root, calibration_path, source, columns, out):
     session = Session(root)
     if (session.summary['pose_source'] != 'gazebo_contact' or session.summary['status'] != 'complete'
@@ -95,9 +122,19 @@ def run(root, calibration_path, source, columns, out):
     points, probe = source_points(source, columns)
     if calibration['optical_signature'] != signature or probe['optical_signature'] != signature:
         raise ValueError('source probe, capture and calibration must share an optical identity')
+    archived = root / 'evaluation/config_source.yaml'
+    if session.summary['files']['evaluation/config_source.yaml'] != sha256_file(archived):
+        raise ValueError('capture configuration archive changed')
     scene = session.summary['performance']['backend_final']['optical_scene_sha256']
-    if scene != probe['describe']['optical_scene_sha256']:
-        raise ValueError('source probe and capture must use the same detailed geometry and textures')
+    source_scene = probe['describe']['optical_scene_sha256']
+    if scene != source_scene:
+        probe_config = Path(probe['config_file'])
+        if sha256_file(probe_config) != probe['config_sha256']:
+            raise ValueError('source probe configuration archive changed')
+        baseline, base_bevels = scene_for_comparison(probe_config, source_scene)
+        current, new_bevels = scene_for_comparison(archived, scene)
+        if baseline != current or base_bevels or not new_bevels:
+            raise ValueError('expected identical geometry, optics and textures with only new bevel labels')
     for path in ('metadata/manifest.json', 'evaluation/manifest.json', 'raw/index.json'):
         if session.summary['files'][path] != sha256_file(root / path):
             raise ValueError('capture manifest changed: ' + path)
@@ -131,7 +168,6 @@ def run(root, calibration_path, source, columns, out):
             detector[int(np.ceil(lookup[group[0]])):int(np.floor(lookup[group[-1]]))+1] = True
     detector &= flat
     out.mkdir(parents=True, exist_ok=False)
-    archived = root / 'evaluation/config_source.yaml'
     config = yaml.safe_load(archived.read_text())
     config['render']['optical_scene'] = str((archived.parent / config['render']['optical_scene']).resolve())
     config['render']['debug_column_stride'] = 1
@@ -163,6 +199,7 @@ def run(root, calibration_path, source, columns, out):
                   focused_points=[dict(source_column=u, sq_m=p.tolist(), observations=[turn[i] for turn in evidence])
                                   for i, (u, p) in enumerate(zip(columns, points))],
                   turns=recorded, optical_signature=signature,
+                  source_scene_sha256=source_scene, capture_scene_sha256=scene,
                   input_sha256={name: sha256_file(path) for name, path in (
                       ('capture', root / 'session.json'), ('calibration', calibration_path),
                       ('source_probe', source / 'probe.json'))})

@@ -77,6 +77,7 @@ def prepare(config_path, alignment_path, surface_path, template, output, joint_s
     scene['defects'] = identity(output / 'defects/defects.json')
     scene['meshes'] = [dict(identity(output / name), material=i) for i, name in enumerate(meshes)]
     if joint_spec is not None:
+        scene['meshes'][0]['bevel_face_count'] = geometry['bevel_face_count']
         scene['filler'] = identity(source_scene.parent / scene['filler']['file'])
         config['acceptance']['valid_x_m'] = definition['target_m']
     (output / 'scene.json').write_text(json.dumps(scene) + '\n')

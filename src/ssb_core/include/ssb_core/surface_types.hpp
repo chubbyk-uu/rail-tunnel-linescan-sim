@@ -2,6 +2,9 @@
 #include <cstdint>
 
 namespace ssb {
+// The loader labels the joint detail faces within the concrete mesh.
+inline constexpr unsigned kOpticalBevelMaterial = 4;
+
 // File and device ABI; native little-endian data, one 8-byte texel.
 struct SurfaceTexel {
   uint16_t albedo;

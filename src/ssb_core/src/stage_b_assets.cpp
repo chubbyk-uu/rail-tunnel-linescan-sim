@@ -153,6 +153,9 @@ StageBAssets::StageBAssets(const Config& c) {
   for(const auto& mesh:scene.at("meshes")) {
     auto p=verified(mesh);std::ifstream in(p);std::string line;
     const unsigned base=vertices.size();const unsigned material=mesh.at("material");
+    const size_t first_face = triangles.size();
+    const size_t bevel_faces = mesh.value("bevel_face_count", size_t(0));
+    Need(material <= 3 && (bevel_faces == 0 || material == 0), "invalid optical mesh material");
     while(std::getline(in,line)) {
       std::istringstream row(line);std::string kind;row>>kind;
       if(kind=="v") {
@@ -164,14 +167,15 @@ StageBAssets::StageBAssets(const Config& c) {
         auto index=[](const std::string& token){return unsigned(std::stoul(token.substr(0,token.find('/'))));};
         unsigned a=index(ia),b=index(ib),d=index(ic);
         Need(a>0&&b>0&&d>0&&std::max({a,b,d})<=vertices.size()-base,"invalid OBJ indices");
-        triangles.push_back({base+a-1,base+b-1,base+d-1});face_material.push_back(material);
+        face_material.push_back(triangles.size() - first_face < bevel_faces ? kOpticalBevelMaterial : material);
+        triangles.push_back({base + a - 1, base + b - 1, base + d - 1});
       }
       Need(vertices.size() <= 1600000 && triangles.size() <= source_triangle_limit, "optical geometry exceeds budget");
     }
+    Need(bevel_faces == 0 || bevel_faces < triangles.size() - first_face, "invalid optical bevel face count");
   }
   Need(!triangles.empty() && max_radius<c.tunnel_radius_m+.1,"empty/invalid optical geometry");
-  const bool has_filler_faces=std::find(face_material.begin(),face_material.end(),2u)!=face_material.end();
-  Need(std::all_of(face_material.begin(),face_material.end(),[](unsigned m){return m<=3;}),"unknown optical material");
+  const bool has_filler_faces = std::find(face_material.begin(), face_material.end(), 2u) != face_material.end();
   if(scene.contains("crack_optics")) {
     auto k=scene.at("crack_optics");const auto model=k.value("model",std::string("flat_v1"));
     // cavity_v1 (V profile, fixed lip band) was replaced by cavity_v2 and is no longer rendered.

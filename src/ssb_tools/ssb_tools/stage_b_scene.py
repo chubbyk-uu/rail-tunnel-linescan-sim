@@ -626,6 +626,7 @@ def make_meshes(out, config, spec, *, optical_only=False):
             for index, L in enumerate(R['longs']):
                 patched = lambda rj: rj in ring_joints and crossing_ok(ring_joints[rj], L)
                 longitudinal_joint(R, L, (ring in ring_joints and not patched(ring), ring+1 in ring_joints and not patched(ring+1)))
+        bevel_face_count = top.faces
         for ring, R in rings.items():
             for index, L in enumerate(R['longs']):
                 panel(ring, R, index, L)
@@ -635,7 +636,7 @@ def make_meshes(out, config, spec, *, optical_only=False):
         fill.close()
         gap.close()
     counts = {k:sum(j['state']==k for j in joints) for k in ('filled','unfilled','damaged')}
-    return dict(**counters, panels=panels, joints=joints, joint_state_counts=counts,
+    return dict(**counters, panels=panels, joints=joints, joint_state_counts=counts, bevel_face_count=bevel_face_count,
                 max_chord_sag_m=r*(1-math.cos(step/2)),
                 joint_profile=dict(chamfer_m=c, groove_half_width_m=g, depth_m=D, outer_width_m=2*outer, contact_gap_m=2*w, gap_depth_m=G,
                                    edge_radius_m=rho, edge_fillet_steps=fsteps, edge_wiggle=p['joint_edge_wiggle'],

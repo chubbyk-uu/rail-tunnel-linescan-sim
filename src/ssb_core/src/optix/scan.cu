@@ -221,12 +221,14 @@ __device__ float Filler(double x,double q) {return params.filler_mean*Detail(x,q
 __device__ float GrooveConcrete(double x,double q) {
   return params.groove_albedo*(1.f+params.groove_detail_contrast*(Detail(x+.371,q+.529)-1.f));
 }
+__device__ bool TexturedConcrete(unsigned material) { return material == 0 || material == ssb::kOpticalBevelMaterial; }
 __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned primitive,double x,double q,float4 tex,float3 crack=make_float3(-1.f,0.f,-1.f),unsigned visibility=~0u) {
   uint3 tri=params.triangles[primitive];
   float3 normal=Unit(Cross(Sub(params.vertices[tri.y],params.vertices[tri.x]),Sub(params.vertices[tri.z],params.vertices[tri.x])));
   if(Dot(normal,view)>0) normal=Mul(normal,-1.f); // double-sided optical lining, inward visible normal
   // Materials: 0 lining panel and chamfers (texture, normal map, cracks); 1 groove walls/floor
-  // (dusty concrete, face normal); 2 joint filler (mortar); 3 gasket/void behind the contact gap.
+  // (dusty concrete, face normal); 2 joint filler (mortar); 3 gasket/void behind the contact gap;
+  // 4 chamfers and joint transitions retain the panel texture but use geometric normals.
   // Calibration replaces the target's material, not the illumination/ray path.
   // Covered sensor receives no photoelectrons; dark/read noise is applied at readout.
   if(params.calibration_target==3)return 0;
@@ -240,8 +242,11 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
     tex=make_float4(albedo,.9f,0,0);crack=make_float3(0,0,-1);
   }
   const unsigned material=params.calibration_target?0:params.face_material[primitive];
-  bool joint=material!=0;
-  float albedo=material==0 ? tex.x : material==1 ? GrooveConcrete(x,q) : material==2 ? Filler(x,q) : params.gap_albedo;
+  const bool joint = !TexturedConcrete(material);
+  float albedo = !joint          ? tex.x
+                 : material == 1 ? GrooveConcrete(x, q)
+                 : material == 2 ? Filler(x, q)
+                                 : params.gap_albedo;
   if(!joint) {
     // Crack opening: dark but not black (interior ratio of the wall albedo with debris-like
     // variation); edge band slightly darker. Coverage from the footprint integral, or a point test.
@@ -262,7 +267,7 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
     }
   }
   if(!params.light_enabled) return albedo;
-  if(!joint) {
+  if (material == 0) {
     float3 along = make_float3(1, 0, 0);
     if (params.curve.count) {
       const auto frame = params.curve.At(x);
@@ -295,8 +300,9 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
   ax*=ax;ax*=ax;ax*=ax;aq*=aq;aq*=aq;aq*=aq;
   float beam=expf(-.69314718056f*(ax+aq));
   float intensity=0;
-  const bool trace_shadows=visibility==~0u && params.shadows &&
-    !(params.convex_panel_visibility && !joint && TriangleMargin(point,primitive)>.001f);
+  const bool trace_shadows =
+      visibility == ~0u && params.shadows &&
+      !(params.convex_panel_visibility && material == 0 && TriangleMargin(point, primitive) > .001f);
   for(unsigned i=0;i<params.light_samples;++i) {
     if(visibility!=~0u && !(visibility&(1u<<i)))continue;
     float3 light=LampSample(row,i);
@@ -314,7 +320,7 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
     float ndl=fmaxf(0.f,Dot(normal,L));
     // Relative rough diffuse approximation. Absolute photometry and
     // measured camera gain remain uncalibrated; no claim of lux or SNR.
-    float rough=material==0?tex.y:material==2?params.filler_roughness:.9f;
+    float rough = !joint ? tex.y : material == 2 ? params.filler_roughness : .9f;
     float diffuse=ndl*(1.f-.12f*rough*rough);
     intensity+=diffuse*float(params.radius*params.radius)/(distance*distance);
   }
@@ -429,11 +435,13 @@ __device__ bool IntegratedPixel(unsigned u,unsigned r,const DeviceRow& centre,do
   unsigned visibility=~0u;
   if(params.light_enabled && params.shadows) {
     visibility=(1u<<params.light_samples)-1;
-    if(params.face_material[primitive] &&
-       !SlotVisibility(params.rows[r*params.row_stride+1],params.rows[r*params.row_stride+3],point,
-                       world_a,world_b,Mul(Sub(points[2],points[0]),1.5f),&visibility))return false;
+    if (params.face_material[primitive] != 0 &&
+        !SlotVisibility(params.rows[r * params.row_stride + 1], params.rows[r * params.row_stride + 3], point, world_a,
+                        world_b, Mul(Sub(points[2], points[0]), 1.5f), &visibility))
+      return false;
   }
-  float3 coverage=params.face_material[primitive]?make_float3(0.f,0.f,-1.f):IntegratedCrack(x,q,a,b,motion);
+  float3 coverage = TexturedConcrete(params.face_material[primitive]) ? IntegratedCrack(x, q, a, b, motion)
+                                                                      : make_float3(0.f, 0.f, -1.f);
   if(coverage.x<0) {*complex_crack=true;return false;}
   float sum=0;
   const unsigned n=params.texture_footprint_samples;

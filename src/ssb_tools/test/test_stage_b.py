@@ -331,6 +331,14 @@ def test_indexed_optical_mesh_preserves_visible_faces(tmp_path, inputs):
                     visible(indexed_folder, indexed['opaque_backing_radius_m'])):
         np.testing.assert_array_equal(a, b)
     assert indexed['vertices'] < visual['vertices'] / 2
+    vertices, triangles, materials = load(indexed_folder)
+    panels = vertices[triangles[materials == 0]]
+    bevels = indexed['bevel_face_count']
+    assert bevels == visual['bevel_face_count'] and 0 < bevels < len(panels)
+    radii = np.hypot(panels[..., 1], panels[..., 2] - config['tunnel']['axis_z_m'])
+    radius = config['tunnel']['radius_m']
+    assert np.all(np.max(radii[:bevels], axis=1) > radius + 1e-8)
+    np.testing.assert_allclose(radii[bevels:], radius, rtol=0, atol=1e-9)
 
 
 def test_joint_profile_states_and_filler_geometry(tmp_path,inputs):
