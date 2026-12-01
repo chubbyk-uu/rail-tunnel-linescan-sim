@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
 
-from ssb_tools.stage_b_gui import PreviewRecipe, mesh_plan, crack_preview, read_mesh
+from ssb_tools.planar_alignment import PlanarAlignment
+from ssb_tools.stage_b_gui import (
+    PreviewRecipe, crack_preview, mesh_plan, read_curved_mesh, read_mesh, write_preview_mesh,
+)
 from ssb_tools.stage_b_surface import TEXEL
 
 
@@ -51,3 +54,29 @@ def test_gui_crack_metric_coverage_depth_and_union():
     np.testing.assert_array_equal(out,duplicated)
     shallow=crack_preview(wall,np.array([0.,0.]),.001,seg,depth*.8)
     assert np.all(shallow>=out) and np.any(shallow>out)
+
+
+def test_curved_preview_subdivides_without_mirroring_and_unwraps_bottom(tmp_path):
+    mesh = tmp_path / 'indexed.obj'
+    mesh.write_text('v 0 0.01 -1\nv 0.25 0.01 -1\nv 0 -0.01 -1\nf 1 3 2\n')
+    alignment = PlanarAlignment([[0., .03], [.25, .03]])
+    tunnel = dict(x_min_m=0., x_max_m=.25, radius_m=1., axis_z_m=0.)
+    vertices, normals, uv, faces = read_curved_mesh(mesh, alignment, tunnel)
+    assert len(faces) == 3
+    assert np.all(np.ptp(uv[faces, 0], axis=1) <= .5 + 1e-9)
+    assert np.all(np.ptp(uv[faces, 1], axis=1) < .01)
+    assert np.all(normals[:, 2] > 0)
+    expected = alignment.to_world(.25, .01, -1.)
+    endpoint = vertices[np.argmax(uv[:, 0])]
+    np.testing.assert_allclose(endpoint, expected, atol=1e-9)
+
+    flat = PlanarAlignment([[0., 0.], [.25, 0.]])
+    v, n, coordinates, f = read_curved_mesh(mesh, flat, tunnel)
+    assert len(f) == 1
+    assert np.all(np.ptp(coordinates[f, 1], axis=1) < .01)
+    np.testing.assert_allclose(v[f[0]], [[0., .01, -1.], [0., -.01, -1.], [.25, .01, -1.]])
+    out = tmp_path / 'shared_normals.obj'
+    write_preview_mesh(out, v, np.repeat(n, 2, axis=0), coordinates, np.repeat(f, 2, axis=0), face_normals=True)
+    lines = out.read_text().splitlines()
+    assert sum(line.startswith('vn ') for line in lines) == 1
+    assert all(part.endswith('/1') for line in lines if line.startswith('f ') for part in line.split()[1:])

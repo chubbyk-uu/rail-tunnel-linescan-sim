@@ -5,6 +5,34 @@ import xml.etree.ElementTree as ET
 from .stage_b_scene import sub,box,cylinder,Mesh
 
 
+RAIL_MATERIALS = {
+    'head': ('0.48 0.51 0.54 1', .8, .3),
+    'web': ('0.23 0.16 0.115 1', .4, .75),
+    'foot': ('0.20 0.135 0.10 1', .4, .75),
+}
+
+
+def set_visual_material(visual, color, metalness=.0, roughness=.8):
+    material = visual.find('material')
+    if material is None:
+        material = sub(visual, 'material')
+    for field in ('ambient', 'diffuse'):
+        element = material.find(field)
+        if element is None:
+            element = sub(material, field)
+        element.text = color
+    pbr = material.find('pbr')
+    if pbr is not None:
+        material.remove(pbr)
+    metal = sub(sub(material, 'pbr'), 'metal')
+    sub(metal, 'metalness', metalness)
+    sub(metal, 'roughness', roughness)
+    shadows = visual.find('cast_shadows')
+    if shadows is None:
+        shadows = sub(visual, 'cast_shadows')
+    shadows.text = 'true'
+
+
 def friction(collision,mu=1.0):
     surface=sub(collision,'surface');f=sub(surface,'friction');ode=sub(f,'ode')
     sub(ode,'mu',mu);sub(ode,'mu2',mu)
@@ -53,6 +81,26 @@ def rail_profiles(width):
     return [('head', head), ('web', web), ('foot', foot)]
 
 
+def sleeper_parts(x0, x1, spacing, head_y):
+    """Shared straight / curved sleeper and fastening geometry in its tangent frame."""
+    if not math.isfinite(spacing) or spacing <= 0:
+        raise ValueError('invalid sleeper spacing')
+    for i in range(math.ceil((x1-x0) / spacing)):
+        station = x0+(i+.5)*spacing
+        if station+.12 > x1:
+            break
+        shade = .20+.012*math.sin(i*2.39996323)
+        color = f'{shade*.98:.5f} {shade:.5f} {shade*.96:.5f} 1'
+        yield i, station, f'sleeper_{i}', 'sleeper', 0., -.276, (.24, 2.1, .16), color
+        for sign in (-1, 1):
+            y, tag = sign*head_y, f'{i}_{sign}'
+            yield i, station, 'rubber_'+tag, 'rubber', y, -.192, (.25, .20, .008), '0.065 0.065 0.060 1'
+            yield i, station, 'plate_'+tag, 'plate', y, -.182, (.24, .19, .012), '0.21 0.22 0.23 1'
+            for d in (-.086, .086):
+                yield i, station, 'bolt_'+tag+str(d), 'bolt', y+d, -.168, (.010, .018), '0.26 0.25 0.23 1'
+                yield i, station, 'clip_'+tag+str(d), 'clip', y+d*.84, -.163, (.055, .033, .009), '0.18 0.14 0.10 1'
+
+
 def make_track(out,config,spec,with_surfaces=False):
     """Track model. With with_surfaces, return [track, *rail-top heightmap models]."""
     out=Path(out);folder=out/'track';folder.mkdir(exist_ok=True)
@@ -70,30 +118,21 @@ def make_track(out,config,spec,with_surfaces=False):
         profile_mesh(folder/(name+'.obj'),profile,x0,x1)
     for side,sign in [('left',1),('right',-1)]:
         y=sign*head_y
-        for name,color,metalness,rough in [('head','0.48 0.51 0.54 1',.8,.3),('web','0.23 0.16 0.115 1',.4,.75),('foot','0.20 0.135 0.10 1',.4,.75)]:
+        for name, material in RAIL_MATERIALS.items():
             v=sub(rails,'visual',name=side+'_'+name);sub(v,'pose',f'0 {y} 0 0 0 0')
             sub(sub(sub(v,'geometry'),'mesh'),'uri',str((folder/(name+'.obj')).resolve()))
-            mat=sub(v,'material');sub(mat,'ambient',color);sub(mat,'diffuse',color)
-            p=sub(sub(mat,'pbr'),'metal');sub(p,'metalness',metalness);sub(p,'roughness',rough);sub(v,'cast_shadows','true')
+            set_visual_material(v, *material)
         height=.038+box_top
         col=sub(rails,'collision',name=side+'_head');sub(col,'pose',f'{(x0+x1)/2} {y} {box_top-height/2:.12g} 0 0 0')
         sub(sub(sub(col,'geometry'),'box'),'size',f'{length} {width} {height:.12g}');friction(col,1.0)
     sleepers=sub(model,'link',name='sleepers')
     spacing=t.get('sleeper_spacing_m',.6)
-    for i in range(math.ceil((x1-x0)/spacing)):
-        x=x0+(i+.5)*spacing
-        if x+.12>x1:break
-        # Dark weathered concrete; slight per-sleeper tint, no texture allocation.
-        shade=.20+.012*math.sin(i*2.39996323)
-        color=f'{shade*.98:.5f} {shade:.5f} {shade*.96:.5f} 1'
-        box(sleepers,f'sleeper_{i}',f'{x} 0 -.276 0 0 0','.24 2.1 .16',color)
-        for sign in [-1,1]:
-            y=sign*head_y;tag=f'{i}_{sign}'
-            box(sleepers,'rubber_'+tag,f'{x} {y} -.192 0 0 0','.25 .20 .008','0.065 0.065 0.060 1')
-            box(sleepers,'plate_'+tag,f'{x} {y} -.182 0 0 0','.24 .19 .012','0.21 0.22 0.23 1')
-            for d in [-.086,.086]:
-                cylinder(sleepers,'bolt_'+tag+str(d),f'{x} {y+d} -.168 0 0 0',.010,.018,'0.26 0.25 0.23 1')
-                box(sleepers,'clip_'+tag+str(d),f'{x} {y+d*.84} -.163 0 0 0','.055 .033 .009','0.18 0.14 0.10 1')
+    for _, station, name, part, y, z, size, color in sleeper_parts(x0, x1, spacing, head_y):
+        pose = f'{station} {y} {z} 0 0 0'
+        if part == 'bolt':
+            cylinder(sleepers, name, pose, *size, color)
+        else:
+            box(sleepers, name, pose, ' '.join(map(str,size)), color)
     finish(sleepers)
     bed=sub(model,'link',name='bed')
     box(bed,'concrete_bed',f'{(x0+x1)/2} 0 -.466 0 0 0',f'{length} {t["bed_width_m"]} .22','0.27 0.28 0.27 1',True)

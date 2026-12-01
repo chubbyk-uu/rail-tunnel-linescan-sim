@@ -17,10 +17,10 @@ struct CurveFrame {
 struct CurveFrames {
   const CurveFrame* frames;
   int count;
-  double first, step;
+  double first, step, inverse_step;
 
   SSB_CURVE_HD CurveFrame At(double station) const {
-    const double index = fmax(0., fmin(count - 1., (station - first) / step));
+    const double index = fmax(0., fmin(count - 1., (station - first) * inverse_step));
     const int left = static_cast<int>(fmin(count - 2., index));
     const double t = index - left;
     const auto a = frames[left], b = frames[left + 1];
@@ -53,32 +53,34 @@ struct CurveFrames {
     }
     const double station = first + step * (low + (x - frames[low].x) / (frames[high].x - frames[low].x));
     bool converged;
-    return Refine(x, y, lateral, station, converged);
+    return Refine(x, y, lateral, station, At(station), converged);
   }
 
-  SSB_CURVE_HD double ProjectNear(double x, double y, double& lateral, double camera_station) const {
+  SSB_CURVE_HD double ProjectNear(double x, double y, double& lateral, double camera_station,
+                                  CurveFrame camera_frame) const {
     bool converged;
-    const double station = Refine(x, y, lateral, camera_station, converged);
+    const double station = Refine(x, y, lateral, camera_station, camera_frame, converged);
     return converged ? station : Project(x, y, lateral);
   }
 
  private:
-  SSB_CURVE_HD double Refine(double x, double y, double& lateral, double station, bool& converged) const {
+  SSB_CURVE_HD double Refine(double x, double y, double& lateral, double station, CurveFrame frame,
+                             bool& converged) const {
     const double last = first + (count - 1) * step;
     for (int iteration = 0; iteration < 4; ++iteration) {
-      const auto f = At(station);
-      const double c = f.cosine, s = f.sine;
-      lateral = -(x - f.x) * s + (y - f.y) * c;
-      const double correction = ((x - f.x) * c + (y - f.y) * s) / (1. - f.curvature * lateral);
+      const double c = frame.cosine, s = frame.sine;
+      const double dx = x - frame.x, dy = y - frame.y;
+      lateral = -dx * s + dy * c;
+      const double correction = (dx * c + dy * s) / (1. - frame.curvature * lateral);
       if (fabs(correction) < 1e-11 && station >= first && station <= last) {
         converged = true;
         return station;
       }
       station = fmax(first, fmin(last, station + correction));
+      frame = At(station);
     }
     converged = false;
-    const auto f = At(station);
-    lateral = -(x - f.x) * f.sine + (y - f.y) * f.cosine;
+    lateral = -(x - frame.x) * frame.sine + (y - frame.y) * frame.cosine;
     return station;
   }
 };

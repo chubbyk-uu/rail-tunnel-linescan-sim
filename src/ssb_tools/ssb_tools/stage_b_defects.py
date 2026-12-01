@@ -49,23 +49,39 @@ def valid_motifs(catalog):
     return valid,excluded
 
 
-def assemble(config,spec,long_catalog,short_catalog,count=60):
-    rng=np.random.default_rng(np.random.SeedSequence([spec['seed'],22]))
+def motif_gap(a, b, period):
+    dq = abs(a[1] - b[1])
+    return math.hypot(a[0] - b[0], min(dq, period - dq))
+
+
+def assemble(config,spec,long_catalog,short_catalog,count=60, *, existing=(), min_motif_distance=0.):
+    first_id = len(existing)
+    rng=np.random.default_rng(np.random.SeedSequence([spec['seed'],22,first_id] if first_id else [spec['seed'],22]))
     kinds=exact_composition(count,spec['cracks']['composition_weights'],rng)
     # Ensure the mandatory ten-metre instance is part of the slender quota.
     first=np.flatnonzero(kinds=='long_slender')
-    if not len(first): raise ValueError('ten-metre instance requires a long slender quota')
-    kinds[0],kinds[first[0]]=kinds[first[0]],kinds[0]
-    widths=sample_widths(count,spec['cracks'],spec['seed'])
-    branch_rng=np.random.default_rng(np.random.SeedSequence([spec['seed'],23]))
+    if not first_id:
+        if not len(first):
+            raise ValueError('ten-metre instance requires a long slender quota')
+        kinds[0],kinds[first[0]]=kinds[first[0]],kinds[0]
+    widths=sample_widths(count,spec['cracks'],spec['seed']+first_id)
+    branch_seed = [spec['seed'], 23, first_id] if first_id else [spec['seed'], 23]
+    branch_rng = np.random.default_rng(np.random.SeedSequence(branch_seed))
     xlo,xhi=config['acceptance']['valid_x_m']
     radius=config['tunnel']['radius_m']
     qlo=radius*math.radians(config['gate']['start_deg'])
     qhi=radius*math.radians(config['gate']['end_deg'])
+    period=2*math.pi*radius
+    used={}
+    for item in existing:
+        points = np.concatenate(item['paths_xq_m'])
+        used.setdefault(item['source_motif'], []).append((points.min(axis=0) + points.max(axis=0)) / 2)
     motifs,_=valid_motifs(short_catalog)  # Reject defects; never fabricate a connection.
     result=[]
     for index,kind in enumerate(kinds):
-        branched=kind!='network' and index!=0 and branch_rng.random()<spec['cracks']['branch_probability_in_slender']
+        mandatory = first_id + index == 0
+        branched = (kind != 'network' and not mandatory
+                    and branch_rng.random() < spec['cracks']['branch_probability_in_slender'])
         if kind=='network':
             candidates=[m for m in motifs if m['kind']=='network']
             length=float(rng.uniform(.2,.7))
@@ -74,24 +90,38 @@ def assemble(config,spec,long_catalog,short_catalog,count=60):
             length=float(rng.uniform(1.2,4.5) if kind=='long_slender' else rng.uniform(.08,.6))
         elif kind=='long_slender':
             candidates=long_catalog['motifs']
-            length=spec['cracks']['required_long_crack_length_m'] if index==0 else float(rng.uniform(1.2,5.))
+            length=spec['cracks']['required_long_crack_length_m'] if mandatory else float(rng.uniform(1.2,5.))
         else:
             candidates=[m for m in motifs if m['kind'] in ('longitudinal','transverse','diagonal','curved')]
             length=float(rng.uniform(.08,.6))
         if not candidates: raise ValueError('missing authored crack type')
-        motif=candidates[0] if index==0 else candidates[int(rng.integers(len(candidates)))]
+        if min_motif_distance and not mandatory:
+            least = min(len(used.get(m['id'], ())) for m in candidates)
+            candidates = [m for m in candidates if len(used.get(m['id'], ())) == least]
+        motif=candidates[0] if mandatory else candidates[int(rng.integers(len(candidates)))]
         metric=calibrate_long(motif,length,float(widths[index]),origin=(0,0))
         paths=[np.asarray(p) for p in metric['paths_xq_m']]
         spine=np.asarray(metric['main_path_xq_m'])
         if kind!='network' and not branched: paths=[spine]
         # Slender cracks mostly longitudinal; short cracks also cross/diagonal.
-        angle=0. if index==0 else float(rng.uniform(-.22,.22) if kind=='long_slender' else rng.uniform(-math.pi,math.pi))
+        angle = 0. if mandatory else float(rng.uniform(-.22, .22) if kind == 'long_slender'
+                                           else rng.uniform(-math.pi, math.pi))
         rotation=np.array([[math.cos(angle),-math.sin(angle)],[math.sin(angle),math.cos(angle)]])
         paths=[p@rotation.T for p in paths];spine=spine@rotation.T
         points=np.concatenate(paths);lo=points.min(axis=0);hi=points.max(axis=0)
         low=np.array([xlo+.05,qlo+.05])-lo;high=np.array([xhi-.05,qhi-.05])-hi
         if np.any(high<low): raise ValueError('crack does not fit the capture domain')
-        offset=np.array([3.,.5]) if index==0 else rng.uniform(low,high)
+        offset=np.array([3.,.5]) if mandatory else rng.uniform(low,high)
+        if min_motif_distance:
+            previous = used.setdefault(motif['id'], [])
+            for _ in range(512):
+                centre = (lo+hi)/2 + offset
+                if all(motif_gap(centre, old, period) >= min_motif_distance for old in previous):
+                    previous.append(centre)
+                    break
+                offset = rng.uniform(low, high)
+            else:
+                raise ValueError(f'cannot place motif {motif["id"]} with requested reuse distance')
         if np.any(offset<low) or np.any(offset>high): raise ValueError('required crack does not fit domain')
         paths=[p+offset for p in paths];spine+=offset
         # Source topology remains connected: smooth local widths, no paths invented.
@@ -108,7 +138,7 @@ def assemble(config,spec,long_catalog,short_catalog,count=60):
             if endpoint_degree[tuple(np.round(p[0],9))]==1: taper=np.minimum(taper,arc/.005)
             if endpoint_degree[tuple(np.round(p[-1],9))]==1: taper=np.minimum(taper,(arc[-1]-arc)/.005)
             radii.append((width*.0005*np.clip(taper,0,1)).tolist())
-        result.append(dict(id=f'crack_{index:03d}',composition=str(kind),has_minor_branches=bool(branched),
+        result.append(dict(id=f'crack_{first_id+index:03d}',composition=str(kind),has_minor_branches=bool(branched),
                            source_motif=motif['id'],paths_xq_m=[p.tolist() for p in paths],vertex_radius_m=radii,
                            main_path_xq_m=spine.tolist(),main_length_m=float(np.linalg.norm(np.diff(spine,axis=0),axis=1).sum()),
                            longitudinal_span_m=float(np.ptp(spine[:,0])),body_width_mm=float(widths[index]),
@@ -285,14 +315,10 @@ def refined_main_path(original, refined, spine):
     return np.concatenate([pieces[0]]+[p[1:] for p in pieces[1:]])
 
 
-def refine(source, output, spec_path):
-    """New defect version: same instances and topology, refined paths/widths (synthetic detail)."""
-    source=Path(source).resolve();output=Path(output).resolve()
-    if output.exists(): raise ValueError('defect output already exists')
-    old=json.loads((source/'defects.json').read_text());spec=load_spec(spec_path);cracks=spec['cracks']
-    bounds=source_bounds(source,old)
+def refine_instances(instances, spec, first_id=0):
+    cracks=spec['cracks']
     items=[]
-    for index,item in enumerate(old['instances']):
+    for index,item in enumerate(instances, first_id):
         rng=np.random.default_rng(np.random.SeedSequence([spec['seed'],41,index]))
         item={k:v for k,v in item.items() if k!='vertex_depth_m'}   # depths follow the old vertices
         degree={}
@@ -306,6 +332,20 @@ def refine(source, output, spec_path):
         items.append(dict(item,paths_xq_m=paths,vertex_radius_m=radii,main_path_xq_m=main.tolist(),
                           main_length_m=float(np.linalg.norm(np.diff(main,axis=0),axis=1).sum()),
                           longitudinal_span_m=float(np.ptp(main[:,0])),refined=True))
+    return items
+
+
+def refine(source, output, spec_path):
+    """New defect version: same instances and topology, refined paths/widths (synthetic detail)."""
+    source = Path(source).resolve()
+    output = Path(output).resolve()
+    if output.exists():
+        raise ValueError('defect output already exists')
+    old = json.loads((source/'defects.json').read_text())
+    spec = load_spec(spec_path)
+    cracks = spec['cracks']
+    bounds=source_bounds(source,old)
+    items=refine_instances(old['instances'], spec)
     packed,offsets,indices,grid=build_grid(items,bounds)
     output.mkdir(parents=True)
     result=dict(old,instances=items,grid=grid,files=write_index(output,packed,offsets,indices),
@@ -335,19 +375,29 @@ def depth_profile(s,radius,rng,depth):
     return np.minimum(np.exp(log_aspect)*2*np.asarray(radius),depth['max_depth_m'])*scale
 
 
-def add_depth(source,output,spec_path):
-    """New defect version: same instances, plus per-vertex effective visible depth (depths.bin)."""
-    source=Path(source).resolve();output=Path(output).resolve()
-    if output.exists(): raise ValueError('defect output already exists')
-    old=json.loads((source/'defects.json').read_text());spec=load_spec(spec_path);depth=spec['cracks']['depth']
-    bounds=source_bounds(source,old)
+def depth_instances(instances, spec, first_id=0):
+    depth=spec['cracks']['depth']
     items=[]
-    for index,item in enumerate(old['instances']):
+    for index,item in enumerate(instances, first_id):
         rng=np.random.default_rng(np.random.SeedSequence([spec['seed'],43,index]));vertex_depth=[]
         for p,r in zip(item['paths_xq_m'],item['vertex_radius_m']):
             p=np.asarray(p);s=np.r_[0,np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=1))]
             vertex_depth.append(depth_profile(s,r,rng,depth).tolist())
         items.append(dict(item,vertex_depth_m=vertex_depth))
+    return items
+
+
+def add_depth(source,output,spec_path):
+    """New defect version: same instances, plus per-vertex effective visible depth (depths.bin)."""
+    source = Path(source).resolve()
+    output = Path(output).resolve()
+    if output.exists():
+        raise ValueError('defect output already exists')
+    old = json.loads((source/'defects.json').read_text())
+    spec = load_spec(spec_path)
+    depth = spec['cracks']['depth']
+    bounds=source_bounds(source,old)
+    items=depth_instances(old['instances'], spec)
     packed,offsets,indices,grid,depths=build_grid(items,bounds,old['grid']['cell_m'],with_depths=True)
     output.mkdir(parents=True)
     result=dict(old,instances=items,grid=grid,files=write_index(output,packed,offsets,indices,depths),
@@ -401,16 +451,117 @@ def regrid(source,output,cell_m,config_path=None):
     return result
 
 
+def separate_crack_motifs(items, config, lo, hi, distance, seed):
+    """Keep each earlier (including the mandatory long) crack unless it conflicts."""
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 47]))
+    radius = config['tunnel']['radius_m']
+    qlo, qhi = [radius * math.radians(config['gate'][k]) for k in ('start_deg', 'end_deg')]
+    period = 2 * math.pi * radius
+    centres = {}
+    result = []
+    for item in items:
+        points = np.concatenate(item['paths_xq_m'])
+        lower, upper = points.min(axis=0), points.max(axis=0)
+        centre = (lower + upper) / 2
+        previous = centres.setdefault(item['source_motif'], [])
+        if any(motif_gap(centre, old, period) < distance for old in previous):
+            minimum = np.array([lo + .05, qlo + .05]) - lower
+            maximum = np.array([hi - .05, qhi - .05]) - upper
+            for _ in range(512):
+                offset = rng.uniform(minimum, maximum)
+                if all(motif_gap(centre + offset, old, period) >= distance for old in previous):
+                    break
+            else:
+                raise ValueError(f'cannot separate existing motif {item["id"]}')
+            centre += offset
+            item = dict(item, paths_xq_m=[(np.asarray(p) + offset).tolist() for p in item['paths_xq_m']],
+                        main_path_xq_m=(np.asarray(item['main_path_xq_m']) + offset).tolist())
+        previous.append(centre)
+        result.append(item)
+    return result
+
+
+def extend(source, output, spec_path, start, count=60, min_motif_distance=3., cell_m=None,
+           separate_existing=False):
+    """Append independently placed cracks to the unpopulated end of a layout."""
+    source, output, spec_path = (Path(p).resolve() for p in (source, output, spec_path))
+    old = json.loads(source.read_text())
+    spec = load_spec(spec_path)
+    identities = old['inputs']
+
+    def input_file(key):
+        entry = identities[key]
+        path = (source.parent / entry['file']).resolve()
+        if digest(path) != entry['sha256']:
+            raise ValueError(f'crack input identity mismatch: {key}')
+        return path
+
+    config = yaml.safe_load(input_file('config').read_text())
+    first, last = config.get('mission', {}).get('inspection_x_m', config['acceptance']['valid_x_m'])
+    original = old['instances']
+    if (not first < start < last or not math.isfinite(min_motif_distance) or min_motif_distance <= 0
+            or any(max(p[0] for path in item['paths_xq_m'] for p in path) >= start for item in original)):
+        raise ValueError('extension must start beyond existing cracks and inside the valid domain')
+    bounds = source_bounds(source.parent, old)
+    existing = original
+    if separate_existing:
+        existing = separate_crack_motifs(original, config, first, start, min_motif_distance, spec['seed'])
+    config['acceptance']['valid_x_m'] = [start, last]
+    catalogs = [json.loads(input_file(key).read_text()) for key in ('long_catalog', 'short_catalog')]
+    new = assemble(config, spec, *catalogs, count, existing=existing, min_motif_distance=min_motif_distance)
+    new = depth_instances(refine_instances(new, spec, len(original)), spec, len(original))
+    centres = {}
+    period = bounds[3] - bounds[2]
+    nearest = math.inf
+    for i, item in enumerate([*existing, *new]):
+        points = np.concatenate(item['paths_xq_m'])
+        centre = (points.min(axis=0) + points.max(axis=0)) / 2
+        previous = centres.setdefault(item['source_motif'], [])
+        if (separate_existing or i >= len(existing)) and previous:
+            nearest = min(nearest, *(motif_gap(centre, p, period) for p in previous))
+        previous.append(centre)
+    if nearest < min_motif_distance:
+        raise ValueError('refined crack layout violates motif separation')
+    items = [*existing, *new]
+    cell_m = old['grid']['cell_m'] if cell_m is None else cell_m
+    packed, offsets, indices, grid, depths = build_grid(items, bounds, cell_m, with_depths=True)
+    output.mkdir(parents=True, exist_ok=False)
+    summary = dict(start_station_m=start, added=count, min_motif_distance_m=min_motif_distance,
+                   relocated_existing=sum(a is not b for a, b in zip(original, existing)),
+                   minimum_motif_gap_m=nearest if math.isfinite(nearest) else None)
+    result = dict(old, instances=items, grid=grid, files=write_index(output, packed, offsets, indices, depths),
+                  composition_counts={kind: sum(i['composition'] == kind for i in items)
+                                      for kind in spec['cracks']['composition_weights']},
+                  branching_instances=sum(i['has_minor_branches'] for i in items),
+                  extension=dict(source_file=str(source), source_sha256=digest(source),
+                                 spec_sha256=digest(spec_path), **summary),
+                  assumption=old['assumption']
+                  + f' Added {count} locally separated cracks from {start:g} m to {last:g} m.')
+    (output / 'defects.json').write_text(json.dumps(result) + '\n')
+    print(json.dumps(summary))
+    return result
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--regrid',type=Path,help='existing defect layout: rebuild only its crack index')
     p.add_argument('--refine',type=Path,help='existing defect layout: refine paths/widths (needs --spec)')
     p.add_argument('--depth',type=Path,help='existing defect layout: add effective visible depth (needs --spec)')
+    p.add_argument('--extend', type=Path, help='defects.json with refined, depth-aware instances (needs --spec)')
+    p.add_argument('--from-station', type=float, help='start of the unpopulated extension')
+    p.add_argument('--min-motif-distance', type=float, default=3.)
+    p.add_argument('--separate-existing', action='store_true', help='move only already placed cracks that conflict')
     p.add_argument('--cell-m',type=float,default=.01)
     for arg in ('config','spec','long-catalog','short-catalog'): p.add_argument('--'+arg,type=Path)
     p.add_argument('--output',required=True,type=Path);p.add_argument('--count',type=int,default=60)
     a=p.parse_args()
-    if a.refine: refine(a.refine,a.output,a.spec)
+    if a.extend:
+        if a.from_station is None or a.spec is None:
+            p.error('--extend requires --from-station and --spec')
+        extend(a.extend, a.output, a.spec, a.from_station, a.count, a.min_motif_distance, a.cell_m,
+               a.separate_existing)
+    elif a.refine:
+        refine(a.refine, a.output, a.spec)
     elif a.depth: add_depth(a.depth,a.output,a.spec)
     elif a.regrid: regrid(a.regrid,a.output,a.cell_m,a.config)
     else: prepare(a.config,a.spec,a.long_catalog,a.short_catalog,a.output,a.count)

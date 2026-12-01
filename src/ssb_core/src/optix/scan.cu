@@ -106,7 +106,7 @@ __device__ float4 Texel(const ssb::SurfaceTexel& t) {return make_float4(t.albedo
 __device__ float4 Mix(float4 a,float4 b,float w) {return make_float4(a.x+(b.x-a.x)*w,a.y+(b.y-a.y)*w,a.z+(b.z-a.z)*w,a.w+(b.w-a.w)*w);}
 __device__ bool Surface(double x,double q,float4* result,unsigned* guard=nullptr) {
   q=WrapQ(q);
-  double xp=(x-params.tex_x0)/params.tex_dx,qp=(q-params.tex_q0)/params.tex_dq;
+  double xp=(x-params.tex_x0)*params.tex_inverse_dx,qp=(q-params.tex_q0)*params.tex_inverse_dq;
   int ix=min(int(params.tiles_x)-1,max(0,int(floor(xp))/int(params.tile_core)));
   int iq=min(int(params.tiles_q)-1,max(0,int(floor(qp))/int(params.tile_core)));
   const auto* tile=params.tiles[iq*params.tiles_x+ix];if(!tile) return false;
@@ -131,20 +131,54 @@ __device__ float SegmentDepth(unsigned index,float t) {
 // Point sample: (opening 0/1, edge band 0/1, depth/width ratio or -1).
 __device__ float3 CrackPoint(double x,double q) {
   q=WrapQ(q);
-  int ix=int(floor((x-params.crack_x0)/params.crack_cell)),iq=int(floor((q-params.crack_q0)/params.crack_cell));
+  int ix=int(floor((x-params.crack_x0)*params.crack_inverse_cell)),iq=int(floor((q-params.crack_q0)*params.crack_inverse_cell));
   if(ix<0||iq<0||ix>=int(params.crack_nx)||iq>=int(params.crack_nq)) return make_float3(0.f,0.f,-1.f);
   float core=0,edge=0,aspect=-1;
-  for(int jq=max(0,iq-1);jq<=min(int(params.crack_nq)-1,iq+1);++jq)for(int jx=max(0,ix-1);jx<=min(int(params.crack_nx)-1,ix+1);++jx) {
-    unsigned cell=jq*params.crack_nx+jx;
-    for(unsigned k=params.crack_offsets[cell];k<params.crack_offsets[cell+1];++k) {
+  const int old_x = max(0, ix - 1), old_q = max(0, iq - 1);
+  int first_x = old_x, last_x = min(int(params.crack_nx) - 1, ix + 1);
+  int first_q = old_q, last_q = min(int(params.crack_nq) - 1, iq + 1);
+  if (params.tight_crack_lookup) {
+    // The verified index already covers each segment's radius. Only the lip
+    // outside that radius can require looking in an adjacent cell.
+    const double guard = params.crack_edge_band + 2e-6;
+    first_x = max(first_x, int(floor((x - guard - params.crack_x0) * params.crack_inverse_cell)));
+    last_x = min(last_x, int(floor((x + guard - params.crack_x0) * params.crack_inverse_cell)));
+    first_q = max(first_q, int(floor((q - guard - params.crack_q0) * params.crack_inverse_cell)));
+    last_q = min(last_q, int(floor((q + guard - params.crack_q0) * params.crack_inverse_cell)));
+  }
+  uint64_t best = ~uint64_t{0};
+  // Contiguous cells on the same grid row already share one index range.
+  for (int jq = first_q; jq <= last_q; ++jq) {
+    const unsigned row = jq * params.crack_nx;
+    const unsigned end = params.crack_offsets[row + last_x + 1];
+    for (unsigned k = params.crack_offsets[row + first_x]; k < end; ++k) {
       const unsigned index=params.crack_indices[k];auto s=params.cracks[index];
       float dx=s.x1-s.x0,dq=s.q1-s.q0,px=float(x-s.x0),pq=float(q-s.q0);
       float t=fminf(1.f,fmaxf(0.f,(px*dx+pq*dq)/(dx*dx+dq*dq)));
       float radius=s.r0+(s.r1-s.r0)*t,d2=(px-t*dx)*(px-t*dx)+(pq-t*dq)*(pq-t*dq);
-      // The depth/width ratio also scales the lip band, so band-only points take it too.
       const bool inside=d2<=radius*radius,band=!inside&&d2<=(radius+EdgeBand(radius))*(radius+EdgeBand(radius));
-      if(params.crack_depths&&(inside&&core<1.f||band&&core<1.f&&aspect<0))aspect=SegmentDepth(index,t)/fmaxf(2.f*radius,1e-6f);
-      if(inside)core=1.f;else if(band)edge=1.f;
+      if (!params.tight_crack_lookup || !params.crack_depths) {
+        if (inside) {
+          if (params.crack_depths) aspect = SegmentDepth(index, t) / fmaxf(2.f * radius, 1e-6f);
+          return make_float3(1.f, 0.f, aspect);
+        }
+        if (band) {
+          if (params.crack_depths && aspect < 0.f)
+            aspect = SegmentDepth(index, t) / fmaxf(2.f * radius, 1e-6f);
+          edge = 1.f;
+        }
+      } else if (inside || (band && core == 0.f)) {
+        // Preserve the original depth choice when segments overlap. Rank a
+        // segment by its first cell in the original 3x3 traversal, then by ID.
+        const uint2 lower = params.crack_first_cell[index];
+        const unsigned cell = max(unsigned(old_q), lower.y) * params.crack_nx + max(unsigned(old_x), lower.x);
+        const uint64_t priority = (uint64_t(cell) << 32) | index;
+        if ((inside && core == 0.f) || priority < best) {
+          aspect = SegmentDepth(index, t) / fmaxf(2.f * radius, 1e-6f);
+          best = priority;
+        }
+        if (inside) core = 1.f; else edge = 1.f;
+      }
     }
   }
   return make_float3(core,core>0?0.f:edge,aspect);
@@ -185,7 +219,7 @@ __device__ bool Hit(const DeviceRow& row,float tangent,float scan_tangent,double
   double y = origin.y + t * direction->y, z = origin.z + t * direction->z;
   *point=make_float3(float(double(origin.x)+t*direction->x),float(y),float(z));*primitive=tri;
   if (params.curve.count) {
-    *x = params.integrated_cracks ? params.curve.ProjectNear(*x, y, y, row.curve_station)
+    *x = params.integrated_cracks ? params.curve.ProjectNear(*x, y, y, row.curve_station, row.curve_frame)
                                   : params.curve.Project(*x, y, y);
   }
   *q = params.radius * atan2(y, z - params.axis_z);
@@ -438,16 +472,18 @@ __device__ float3 IntegratedCrack(double x,double q,double2 a,double2 b,double2 
   const float band=params.crack_edge_band;
   double hx=.5*(fabs(a.x)+fabs(b.x)+fabs(motion.x))+band;
   double hq=.5*(fabs(a.y)+fabs(b.y)+fabs(motion.y))+band;
-  int lo_x=max(0,int(floor((x-hx-params.crack_x0)/params.crack_cell)));
-  int hi_x=min(int(params.crack_nx)-1,int(floor((x+hx-params.crack_x0)/params.crack_cell)));
-  int lo_q=max(0,int(floor((q-hq-params.crack_q0)/params.crack_cell)));
-  int hi_q=min(int(params.crack_nq)-1,int(floor((q+hq-params.crack_q0)/params.crack_cell)));
+  int lo_x=max(0,int(floor((x-hx-params.crack_x0)*params.crack_inverse_cell)));
+  int hi_x=min(int(params.crack_nx)-1,int(floor((x+hx-params.crack_x0)*params.crack_inverse_cell)));
+  int lo_q=max(0,int(floor((q-hq-params.crack_q0)*params.crack_inverse_cell)));
+  int hi_q=min(int(params.crack_nq)-1,int(floor((q+hq-params.crack_q0)*params.crack_inverse_cell)));
   float core=0,outer=0,aspect=-1;
   unsigned candidate=~0u;
   const float ax=a.x,ay=a.y,bx=b.x,by=b.y,mx=motion.x,my=motion.y;
-  for(int iq=lo_q;iq<=hi_q;++iq)for(int ix=lo_x;ix<=hi_x;++ix) {
-    unsigned cell=iq*params.crack_nx+ix;
-    for(unsigned k=params.crack_offsets[cell];k<params.crack_offsets[cell+1];++k) {
+  if (lo_x > hi_x) return make_float3(0.f, 0.f, -1.f);
+  for (int iq = lo_q; iq <= hi_q; ++iq) {
+    const unsigned row = iq * params.crack_nx;
+    const unsigned end = params.crack_offsets[row + hi_x + 1];
+    for (unsigned k = params.crack_offsets[row + lo_x]; k < end; ++k) {
       const unsigned index=params.crack_indices[k];auto s=params.cracks[index];
       float dx=s.x1-s.x0,dq=s.q1-s.q0,length=sqrtf(dx*dx+dq*dq);if(length<=0)continue;
       float lx=dx/length,lq=dq/length,px=float(x-s.x0),pq=float(q-s.q0);

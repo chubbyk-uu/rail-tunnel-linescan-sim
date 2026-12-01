@@ -10,9 +10,11 @@
 #include <gz/transport/Node.hh>
 #include <gz/msgs/image.pb.h>
 #include <gz/msgs/stringmsg.pb.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 #include "shadow_settings.hpp"
 
 namespace ssb {
@@ -21,6 +23,14 @@ class SsbShadowSettings : public gz::gui::Plugin {
   void LoadConfig(const tinyxml2::XMLElement* config) override {
     if (auto* value = config->FirstChildElement("apply_fix")) value->QueryBoolText(&apply_fix_);
     if (auto* value = config->FirstChildElement("diagnostic")) value->QueryBoolText(&diagnostic_);
+    if (auto* value = config->FirstChildElement("preview_max_fps")) {
+      unsigned rate = 0;
+      if (value->QueryUnsignedText(&rate) != tinyxml2::XML_SUCCESS || rate < 10 || rate > 120) {
+        gzwarn << "SsbShadowSettings: preview_max_fps must be between 10 and 120" << std::endl;
+      } else {
+        frame_period_ = std::chrono::microseconds(1000000 / rate);
+      }
+    }
     if (diagnostic_) publisher_ = node_.Advertise<gz::msgs::Image>("/strip_check/image");
     // Opt-in measurement only: no extra rendering, image readback or file I/O.
     if(const char* topic=std::getenv("SSB_GUI_FRAME_TOPIC"))
@@ -35,10 +45,19 @@ class SsbShadowSettings : public gz::gui::Plugin {
         gzmsg << "SsbShadowSettings: narrow-beam normal offset = 1 (GUI only)" << std::endl;
       if (diagnostic_) PublishImage();
       if(frame_publisher_ && gz::rendering::sceneFromFirstRenderEngine()) PublishFrameRate();
+      // MinimalScene sends Render on its preview producer, before handing
+      // the completed texture to Qt. Pace that producer on hosts without vsync.
+      if (frame_period_.count()) PacePreview();
     }
     return QObject::eventFilter(object, event);
   }
  private:
+  void PacePreview() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_frame_) std::this_thread::sleep_until(next_frame_);
+    next_frame_ = std::max(now, next_frame_) + frame_period_;
+  }
+
   void PublishFrameRate() {
     const auto now=std::chrono::steady_clock::now();
     if(frame_begin_==std::chrono::steady_clock::time_point{}) {frame_begin_=now;return;}
@@ -80,6 +99,8 @@ class SsbShadowSettings : public gz::gui::Plugin {
   gz::transport::Node::Publisher frame_publisher_;
   uint64_t frames_=0;
   std::chrono::steady_clock::time_point frame_begin_{};
+  std::chrono::steady_clock::time_point next_frame_{};
+  std::chrono::microseconds frame_period_{0};
   gz::rendering::CameraPtr camera_;
   std::chrono::steady_clock::time_point last_image_{};
 };

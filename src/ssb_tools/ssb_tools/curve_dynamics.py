@@ -8,11 +8,15 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import yaml
 
+from .curve_geometry import finish_curved_track, visual_inputs
 from .curve_track_collision import collision_records, track_world
 from .mission_plan import nominal_cruise_speed, plan
 from .physical_world import spec_for, write_manifest
 from .planar_alignment import PlanarAlignment
+from .session import sha256_file
+from .stage_b_lighting import apply_work_light_environment
 from .stage_b_robot import make_robot
+from .stage_b_scene import sub
 
 
 def bind_optics(config, alignment, optical_config):
@@ -39,7 +43,42 @@ def bind_optics(config, alignment, optical_config):
     config['render']['optical_scene'] = str(scene_path)
 
 
-def prepare(definition, template, output, start=None, distance=None, speed=None, optical_config=None):
+def attach_gui_geometry(world, folder, config, spec, knots):
+    report = json.loads((folder / 'report.json').read_text())
+    if report.get('visual_inputs') != visual_inputs(config, spec, knots):
+        raise ValueError('GUI geometry must be generated for the same alignment, tunnel and track')
+    rail_meshes = [f'{side}_{part}' for side in ('left', 'right') for part in ('head', 'web', 'foot')]
+    assets = ('wall', 'bed', *rail_meshes)
+    for name in assets:
+        if sha256_file(folder / f'{name}.obj') != report['meshes'][name]['sha256']:
+            raise ValueError(f'GUI mesh hash mismatch: {name}')
+    world.find('physics/real_time_factor').text = '1'
+    for filename, name in (('gz-sim-user-commands-system', 'UserCommands'),
+                           ('gz-sim-scene-broadcaster-system', 'SceneBroadcaster')):
+        sub(world, 'plugin', filename=filename, name='gz::sim::systems::' + name)
+    scene = sub(world, 'scene')
+    rgb = spec.get('preview', {}).get('ambient_rgb', [.65, .65, .65])
+    sub(scene, 'ambient', ' '.join(map(str, [*rgb, 1])))
+    sub(scene, 'background', '0.18 0.20 0.23 1')
+    sub(scene, 'shadows', 'false')
+    sub(scene, 'grid', 'false')
+    for model_name, names in (('tunnel', ('wall',)), ('track_visual', assets[1:])):
+        model = sub(world, 'model', name=model_name)
+        sub(model, 'static', 'true')
+        link = sub(model, 'link', name='mesh')
+        for name in names:
+            visual = sub(link, 'visual', name=name)
+            sub(sub(sub(visual, 'geometry'), 'mesh'), 'uri', str((folder / f'{name}.obj').resolve()))
+            material = sub(visual, 'material')
+            gray = {'wall': .60, 'bed': .26}.get(name, .54)
+            sub(material, 'diffuse', f'{gray} {gray} {gray} 1')
+            sub(material, 'ambient', f'{gray} {gray} {gray} 1')
+            sub(visual, 'cast_shadows', 'false' if name == 'wall' else 'true')
+    apply_work_light_environment(world, spec)
+
+
+def prepare(definition, template, output, start=None, distance=None, speed=None, optical_config=None,
+            gui_geometry=None):
     if definition['schema'] != 'ssb.planar_alignment.v1':
         raise ValueError('unsupported alignment schema')
     knots = definition['curvature_knots']
@@ -71,7 +110,12 @@ def prepare(definition, template, output, start=None, distance=None, speed=None,
     config['motion']['curve_dynamics'] = curve
     records, geometry = collision_records(alignment, spec)
     root = track_world(records, config['motion']['sample_period_s'])
+    if gui_geometry is not None:
+        attach_gui_geometry(root.find('world'), gui_geometry, config, spec, knots)
     output.mkdir(parents=True, exist_ok=False)
+    if gui_geometry is not None:
+        finish_curved_track(root.find("./world/model[@name='track_visual']"), alignment, spec,
+                            output / 'track_finish')
     car = make_robot(output, config, spec)
     x, y, yaw = curve['start_xy_yaw']
     car.find('pose').text = f'{x} {y} 0 0 0 {yaw}'
@@ -94,9 +138,11 @@ def main():
     parser.add_argument('--distance', type=float)
     parser.add_argument('--speed', type=float, help='centreline cruise speed in m/s, preserving scan advance per turn')
     parser.add_argument('--optics', type=Path, help='capture configuration for a matching curved optical scene')
+    parser.add_argument('--gui-geometry', type=Path, help='matching visual meshes from ssb_tools.curve_geometry')
     args = parser.parse_args()
     definition = yaml.safe_load(args.alignment.read_text())
-    print(json.dumps(prepare(definition, args.demo, args.output, args.start, args.distance, args.speed, args.optics),
+    print(json.dumps(prepare(definition, args.demo, args.output, args.start, args.distance, args.speed, args.optics,
+                             args.gui_geometry),
                      indent=2))
 
 

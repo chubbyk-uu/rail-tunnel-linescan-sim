@@ -17,6 +17,7 @@ struct DeviceRow {
   unsigned body_pose;
   double optical_q;  // Per-exposure-frame beam centre, shared by all pixel samples.
   double curve_station;  // Projected camera station, seed for nearby wall rays.
+  ssb::CurveFrame curve_frame;  // Shared first Newton frame for the exposure's rays.
 };
 
 struct LaunchParams {
@@ -46,7 +47,7 @@ struct LaunchParams {
   float target_albedo;
   const ssb::SurfaceTexel* const* tiles;
   unsigned tile_core, tile_gutter, tile_side, tiles_x, tiles_q, pixels_x, pixels_q;
-  double tex_x0, tex_q0, tex_dx, tex_dq, tex_period;
+  double tex_x0, tex_q0, tex_inverse_dx, tex_inverse_dq, tex_period;
   const float3* vertices;
   const uint3* triangles;
   const unsigned* face_material;
@@ -54,8 +55,10 @@ struct LaunchParams {
   const ssb::CrackSegment* cracks;
   const unsigned* crack_offsets;
   const unsigned* crack_indices;
+  const uint2* crack_first_cell;  // [segment] lower corner of its verified index rectangle
+  unsigned tight_crack_lookup;
   const float* crack_depths;     // cavity model: [d0, d1] effective visible depth per segment, or null
-  double crack_x0, crack_q0, crack_cell;
+  double crack_x0, crack_q0, crack_inverse_cell;
   unsigned crack_nx, crack_nq;
   unsigned light_enabled, shadows;
   unsigned convex_panel_visibility, adaptive_area, area_rooks, crack_area_samples, crack_area_rooks;

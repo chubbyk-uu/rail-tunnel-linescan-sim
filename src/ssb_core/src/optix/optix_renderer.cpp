@@ -53,6 +53,56 @@ std::string LoadedLibraryPath(const char* soname) {
   return path;
 }
 
+// Verify that the index covers every segment's radius-expanded box and its
+// entries form one dense rectangle in ascending segment order. Preserve the
+// original neighbourhood traversal on older or custom grids.
+std::vector<uint2> CrackFirstCells(const StageBAssets& assets) {
+  if (!assets.integrated_cracks || assets.curve_frames.empty() || assets.indices.empty()) return {};
+  struct Bounds {
+    uint2 lo, hi;
+    size_t cells;
+  };
+  const unsigned width = assets.crack_nx, height = assets.crack_nq;
+  if (!std::isfinite(assets.crack_x0) || !std::isfinite(assets.crack_q0) ||
+      !std::isfinite(assets.crack_cell)) return {};
+  const size_t bytes = assets.segments.size() * (sizeof(CrackSegment) + sizeof(uint2)) +
+                       (assets.offsets.size() + assets.indices.size()) * sizeof(unsigned) +
+                       assets.crack_depths.size() * sizeof(float);
+  if (bytes > (64u << 20)) return {};
+  std::vector<Bounds> boxes(assets.segments.size(), {make_uint2(width, height), make_uint2(0, 0), 0});
+  for (unsigned q = 0; q < height; ++q) {
+    for (unsigned x = 0; x < width; ++x) {
+      const size_t cell = size_t(q) * width + x;
+      const unsigned begin = assets.offsets[cell], end = assets.offsets[cell + 1];
+      for (unsigned i = begin; i < end; ++i) {
+        const unsigned index = assets.indices[i];
+        if (i != begin && index <= assets.indices[i - 1]) return {};
+        auto& box = boxes[index];
+        box.lo = make_uint2(std::min(box.lo.x, x), std::min(box.lo.y, q));
+        box.hi = make_uint2(std::max(box.hi.x, x), std::max(box.hi.y, q));
+        ++box.cells;
+      }
+    }
+  }
+  auto cell = [&](double value, double origin, unsigned count) {
+    return unsigned(std::clamp(std::floor((value - origin) / assets.crack_cell), 0., double(count - 1)));
+  };
+  std::vector<uint2> first;
+  first.reserve(boxes.size());
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    const auto& box = boxes[i];
+    if (!box.cells || size_t(box.hi.x - box.lo.x + 1) * (box.hi.y - box.lo.y + 1) != box.cells) return {};
+    const auto& segment = assets.segments[i];
+    const double reach = std::max(segment.r0, segment.r1) + 2e-6;
+    if (cell(std::min(segment.x0, segment.x1) - reach, assets.crack_x0, width) < box.lo.x ||
+        cell(std::max(segment.x0, segment.x1) + reach, assets.crack_x0, width) > box.hi.x ||
+        cell(std::min(segment.q0, segment.q1) - reach, assets.crack_q0, height) < box.lo.y ||
+        cell(std::max(segment.q0, segment.q1) + reach, assets.crack_q0, height) > box.hi.y) return {};
+    first.push_back(box.lo);
+  }
+  return first;
+}
+
 // Host double-precision analytic hit, for the functional self-check only.
 bool AnalyticHit(const Config& c, const HeadPose& h, double tan_u, double* x, double* q) {
   Vec3 d;
@@ -265,6 +315,8 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
   s.ptx_path = ptx;
   s.debug_columns = DebugColumns(config);
   if(!config.optical_scene.empty()) s.assets=std::make_unique<StageBAssets>(config);
+  const auto crack_first_cells = s.assets ? CrackFirstCells(*s.assets) : std::vector<uint2>{};
+  s.params.tight_crack_lookup = !crack_first_cells.empty();
   s.params.stage_b=s.assets?1:0;
   s.params.row_stride=s.assets?s.assets->time_samples+1:1;
   s.params.integrated_cracks=s.assets && s.assets->integrated_cracks;
@@ -279,6 +331,7 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
     s.params.crack_area_samples=a.crack_area_samples;s.params.crack_area_rooks=a.crack_area_rooks;
     s.params.convex_panel_visibility=a.convex_panel_visibility;
     s.params.texture_footprint_samples=a.texture_footprint_samples;s.params.texture_prefilter=a.texture_prefilter;
+    s.params.tile_core=a.core;s.params.tile_gutter=a.gutter;s.params.tile_side=a.side;
   }
 
   std::ifstream in(ptx, std::ios::binary);
@@ -342,6 +395,8 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
   SSB_BOUND(calibration_target);SSB_BOUND(stage_b);SSB_BOUND(row_stride);SSB_BOUND(area_samples);SSB_BOUND(time_samples);SSB_BOUND(light_samples);
   SSB_BOUND(light_enabled);SSB_BOUND(shadows);SSB_BOUND(adaptive_area);SSB_BOUND(area_rooks);SSB_BOUND(crack_area_samples);SSB_BOUND(crack_area_rooks);SSB_BOUND(convex_panel_visibility);SSB_BOUND(integrated_cracks);
   SSB_BOUND(texture_footprint_samples);SSB_BOUND(texture_prefilter);
+  SSB_BOUND(tile_core);SSB_BOUND(tile_gutter);SSB_BOUND(tile_side);
+  SSB_BOUND(tight_crack_lookup);
   bound.push_back({offsetof(LaunchParams, curve) + offsetof(CurveFrames, count), sizeof(s.params.curve.count),
                    &s.params.curve.count, "curve count"});
 #undef SSB_BOUND
@@ -422,13 +477,14 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
     const auto& a=*s.assets;
     s.tile_table.resize(a.nx*a.nq,nullptr);s.tile_slots.resize(a.cache_slots);
     s.params.tiles=s.Alloc<const SurfaceTexel*>(s.tile_table.size(),s.tile_table.data());
-    s.params.tile_core=a.core;s.params.tile_gutter=a.gutter;s.params.tile_side=a.side;
     s.params.tiles_x=a.nx;s.params.tiles_q=a.nq;s.params.pixels_x=a.pixel_x;s.params.pixels_q=a.pixel_q;
-    s.params.tex_x0=a.x0;s.params.tex_q0=a.q0;s.params.tex_dx=a.dx;s.params.tex_dq=a.dq;s.params.tex_period=a.period;
+    s.params.tex_x0=a.x0;s.params.tex_q0=a.q0;s.params.tex_inverse_dx=1./a.dx;s.params.tex_inverse_dq=1./a.dq;s.params.tex_period=a.period;
     s.params.cracks=s.Alloc<CrackSegment>(std::max<size_t>(1,a.segments.size()),a.segments.empty()?nullptr:a.segments.data());
     s.params.crack_offsets=s.Alloc<unsigned>(a.offsets.size(),a.offsets.data());
     s.params.crack_indices=s.Alloc<unsigned>(std::max<size_t>(1,a.indices.size()),a.indices.empty()?nullptr:a.indices.data());
-    s.params.crack_x0=a.crack_x0;s.params.crack_q0=a.crack_q0;s.params.crack_cell=a.crack_cell;
+    if (s.params.tight_crack_lookup)
+      s.params.crack_first_cell = s.Alloc<uint2>(crack_first_cells.size(), crack_first_cells.data());
+    s.params.crack_x0=a.crack_x0;s.params.crack_q0=a.crack_q0;s.params.crack_inverse_cell=1./a.crack_cell;
     s.params.crack_nx=a.crack_nx;s.params.crack_nq=a.crack_nq;
     s.params.crack_interior=a.crack_interior;s.params.crack_interior_variation=a.crack_interior_variation;
     s.params.crack_edge_band=a.crack_edge_band;s.params.crack_edge_darkening=a.crack_edge_darkening;
@@ -475,6 +531,7 @@ void OptixRenderer::Render(const std::vector<RowJob>& jobs, std::vector<uint8_t>
   std::vector<std::vector<unsigned>> footprints(s.assets ? n : 0);
   std::vector<size_t> tile_row(tile_count);
   std::vector<unsigned> sample_tiles;
+  const CurveFrames curve = s.assets ? s.assets->Curve() : CurveFrames{};
   auto prep_start=std::chrono::steady_clock::now();
   for (size_t i = 0; i < n; ++i) for(unsigned sample=0;sample<s.params.row_stride;++sample) {
     PoseSample pose=jobs[i].pose;
@@ -497,6 +554,7 @@ void OptixRenderer::Render(const std::vector<RowJob>& jobs, std::vector<uint8_t>
     if(s.assets) {
       sample_tiles.clear();
       r.curve_station = s.assets->AppendFootprint(h, s.params.pixel_step, max_tangent, sample_tiles);
+      if (curve.count && s.params.integrated_cracks) r.curve_frame = curve.At(r.curve_station);
       for (auto id : sample_tiles) {
         if (tile_row[id] == i + 1) continue;
         tile_row[id] = i + 1;
@@ -591,6 +649,7 @@ nlohmann::json OptixRenderer::Describe() const {
           {"adaptive_area", bool(s.params.adaptive_area)},
           {"area_pattern", s.params.area_rooks ? "rooks" : "grid"},
           {"integrated_cracks", bool(s.params.integrated_cracks)},
+          {"tight_crack_lookup", bool(s.params.tight_crack_lookup)},
           {"complex_crack_area_samples", s.params.integrated_cracks ? s.params.crack_area_samples : 0},
           {"crack_optics_model", s.assets && s.assets->crack_cavity ? "cavity_v2" : "flat_v1"},
           {"texture_footprint_samples", s.params.texture_footprint_samples},

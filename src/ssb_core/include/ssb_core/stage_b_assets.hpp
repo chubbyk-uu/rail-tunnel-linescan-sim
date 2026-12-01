@@ -43,7 +43,9 @@ struct StageBAssets {
   size_t gpu_budget=0, cpu_budget=0, tile_bytes=0, cache_slots=0;
   std::vector<CurveFrame> curve_frames;
   double curve_step = 0;
-  CurveFrames Curve() const { return {curve_frames.data(), int(curve_frames.size()), x0, curve_step}; }
+  CurveFrames Curve() const {
+    return {curve_frames.data(), int(curve_frames.size()), x0, curve_step, curve_step > 0 ? 1. / curve_step : 0.};
+  }
   std::vector<OpticalVertex> vertices;
   std::vector<OpticalTriangle> triangles;
   std::vector<unsigned> face_material;
