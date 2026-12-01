@@ -1,7 +1,11 @@
 from collections import Counter
+import json
 
 import numpy as np
+import pytest
+import yaml
 
+from ssb_tools.curve_dynamics import bind_optics
 from ssb_tools.curve_geometry import station_grid, write_surface
 from ssb_tools.planar_alignment import PlanarAlignment
 
@@ -37,3 +41,23 @@ def test_wall_uv_wrap_shares_the_same_vertices_and_faces_point_inward(tmp_path):
         (0, 1), (1, 2), (2, 3), (0, 3), (8, 9), (9, 10), (10, 11), (8, 11),
     }
     assert max(edges.values()) == 2
+
+
+def test_curve_capture_rejects_a_displaced_optical_alignment(tmp_path):
+    config = {key: {} for key in ('tunnel', 'robot', 'camera', 'scan_encoder', 'rescaler', 'gate')}
+    config.update(truth={'optical_key': 'existing'}, render={})
+    scene = tmp_path / 'scene.json'
+    optics = tmp_path / 'capture.yaml'
+    optics.write_text(yaml.safe_dump(dict(config, render={'optical_scene': scene.name},
+                                         truth={'optical_key': 'from-optical-rig'})))
+    alignment = PlanarAlignment([[-.02, 0.], [.04, 1/30]])
+    xy, heading, curvature = alignment.frame(np.linspace(-.02, .04, 7))
+    frames = np.column_stack((xy, heading, curvature))
+    scene.write_text(json.dumps({'curve_frames': {'step_m': .01, 'frames': frames.tolist()}}))
+    bind_optics(config, alignment, optics)
+    assert config['render']['optical_scene'] == str(scene)
+    assert config['truth']['optical_key'] == 'from-optical-rig'
+    frames[:, 1] += .001
+    scene.write_text(json.dumps({'curve_frames': {'step_m': .01, 'frames': frames.tolist()}}))
+    with pytest.raises(ValueError, match='differ in alignment'):
+        bind_optics(config, alignment, optics)

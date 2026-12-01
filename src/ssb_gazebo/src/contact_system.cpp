@@ -46,8 +46,13 @@ class ContactSystem final : public gz::sim::System, public gz::sim::ISystemConfi
       if (dynamics_only_ && std::getenv("SSB_EXIT_AFTER_DYNAMICS")) exit_events_ = &events;
       const auto curve = YAML::Load(c_.source_text)["motion"]["curve_dynamics"];
       if (curve) {
-        if (!dynamics_only_ || !c_.distance_stop.Enabled())
-          throw std::runtime_error("curved alignment requires a physics-only encoder distance task");
+        if (!c_.distance_stop.Enabled()) throw std::runtime_error("curved alignment requires an encoder distance task");
+        if (!dynamics_only_) {
+          std::ifstream input(c_.optical_scene);
+          nlohmann::json scene;
+          if (!input || !(input >> scene) || !scene.contains("curve_frames"))
+            throw std::runtime_error("curved capture requires a curved optical scene");
+        }
         start_xy_yaw_ = curve["start_xy_yaw"].as<std::array<double, 3>>();
         drive_half_span_ = curve["drive_half_span_m"].as<double>();
         for (const auto& knot : curve["curvature_knots"]) curvature_.push_back(knot.as<std::array<double, 2>>());

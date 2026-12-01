@@ -209,6 +209,34 @@ OPENBLAS_NUM_THREADS=1 python3 tools/integration/curve_preflight_scene.py \
 OPENBLAS_NUM_THREADS=1 python3 -m ssb_tools.mesh_audit "$d" --output "${d}_audit.json"
 ```
 
+#### 反弯处两圈编码器采集
+
+`curve_dynamics --optics` 将已配对的弯道光学配置接入 Gazebo 接触采集。生成输入时核对光学表、轨道中心线、相机、安装和编码器。两组开发采集保持原灯光和标定，均写入 118,519 行，分为 59,260 和 59,259 行的两个完整门控圈，门控内丢行均为零。基线从中心线里程 19.845 m 起行 1.25 m，双轮编码器停车验收通过。独立重成像的原图、编码器元数据和评价二进制等 40 个文件逐字节一致。
+
+对固定在 `s≈20.394 m, q≈−1.622 m` 的原四个暗点及周围 21×21、0.2 mm 网格进行检查。评价用归档的曝光中心定位同一壁面点，使用原图的四个相邻样本。只要有坏列、0 或 255，该圈对该点的插值即判无效。该诊断读取评价侧命中数据，保持与生产重建隔离。
+
+| 每圈进尺 | 两圈均无效格点 | 仅一圈有效格点 | 两圈均有效格点 | 原四个暗点获得有效观测 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.60 m | 12 | 21 | 408 | 2 |
+| 0.50 m | 12 | 23 | 406 | 2 |
+
+0.50 m 对照从 19.941 m 起行 1.045 m，保留约 20 rpm 扫描转速，车速降至约 0.167 m/s。缩短进尺后仍有局部欠曝。基线用时 45.2 s，进程峰值约 2.35 GiB，渲染约 2,922 行/s。
+
+同姿态的离线照明对照关闭投影阴影后，仍有 12 个网格点两圈无效。把条光轴向偏置从 −115 mm 换到 +115 mm 后，4 个原暗点均有有效观测，邻域仍有 4 个格点两圈无效。照明方向影响有效覆盖，进入正式采集前应通过固定网格检查，并对改变后的光学配置重新标定。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+d=local_data/stage_b/s_curve_two_turn_NEW
+mkdir -p "$d"
+touch "$d/COLCON_IGNORE"
+python3 -m ssb_tools.curve_dynamics --alignment src/ssb_tools/config/s_curve_40m.yaml \
+  --demo local_data/stage_b/contact_demo_buffered \
+  --optics local_data/stage_b/s_curve_detailed/optics_08/capture.yaml \
+  --output "$d/inputs" --start 19.845 --distance 1.25
+SSB_WORLD="$d/inputs/world.sdf" bash tools/run_gz.sh "$d/capture" "$d/inputs/capture.yaml" >"$d/capture.log" 2>&1
+```
+
 ### 5. 实现弯道分段重建并验收 40 米
 
 1. D1 将双轮编码器里程和测量标定映射到名义中心线，按 `s,q` 展开。D2/D3 使用弯道的局部位姿、同一个公开线路坐标和跨段约束；保留整圈有效支撑、共享深度、原图溯源以及独立真值隔离。先验证含反弯点的小样本和直线对照，再扩大规模。

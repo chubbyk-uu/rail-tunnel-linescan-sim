@@ -1,10 +1,11 @@
-"""Prepare a physics-only vehicle journey on the nominal curved rail heads."""
+"""Prepare a vehicle journey and optional optical capture on the nominal curve."""
 import argparse
 import json
 import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import numpy as np
 import yaml
 
 from .curve_track_collision import collision_records, track_world
@@ -14,7 +15,31 @@ from .planar_alignment import PlanarAlignment
 from .stage_b_robot import make_robot
 
 
-def prepare(definition, template, output, start=None, distance=None, speed=None):
+def bind_optics(config, alignment, optical_config):
+    optics = yaml.safe_load(optical_config.read_text())
+    for key in ('tunnel', 'robot', 'camera', 'scan_encoder', 'rescaler', 'gate'):
+        if optics[key] != config[key]:
+            raise ValueError(f'curved optics and contact configuration differ in {key}')
+    for key in ('mount', 'lens_k1', 'head_mount_x_m', 'sensor_noise'):
+        if optics['truth'].get(key) != config['truth'].get(key):
+            raise ValueError(f'curved optics and contact configuration differ in truth.{key}')
+    scene_path = (optical_config.parent / optics['render']['optical_scene']).resolve()
+    frames = json.loads(scene_path.read_text())['curve_frames']
+    step = frames['step_m']
+    curve = np.asarray(frames['frames'], float)
+    if curve.ndim != 2 or curve.shape[1] != 4 or len(curve) < 2 or not 0 < step <= .02:
+        raise ValueError('invalid optical alignment table')
+    stations = alignment.stations[0] + step * np.arange(len(curve))
+    if not math.isclose(stations[-1], alignment.stations[-1], abs_tol=1e-9, rel_tol=0):
+        raise ValueError('curved optics and rails differ in construction length')
+    xy, heading, curvature = alignment.frame(stations)
+    if not np.allclose(curve, np.column_stack((xy, heading, curvature)), atol=1e-10, rtol=0):
+        raise ValueError('curved optics and rails differ in alignment')
+    config['truth']['optical_key'] = optics['truth']['optical_key']
+    config['render']['optical_scene'] = str(scene_path)
+
+
+def prepare(definition, template, output, start=None, distance=None, speed=None, optical_config=None):
     if definition['schema'] != 'ssb.planar_alignment.v1':
         raise ValueError('unsupported alignment schema')
     knots = definition['curvature_knots']
@@ -30,6 +55,8 @@ def prepare(definition, template, output, start=None, distance=None, speed=None)
     config['truth'].pop('track_irregularity', None)
     config['render'].pop('optical_scene', None)
     config['tunnel'].update(zip(('x_min_m', 'x_max_m'), alignment.stations[[0, -1]].tolist()))
+    if optical_config is not None:
+        bind_optics(config, alignment, optical_config)
     config['mission']['inspection_x_m'] = [lo, hi]
     if speed is not None:
         if not math.isfinite(speed) or speed <= 0:
@@ -66,9 +93,11 @@ def main():
     parser.add_argument('--start', type=float)
     parser.add_argument('--distance', type=float)
     parser.add_argument('--speed', type=float, help='centreline cruise speed in m/s, preserving scan advance per turn')
+    parser.add_argument('--optics', type=Path, help='capture configuration for a matching curved optical scene')
     args = parser.parse_args()
     definition = yaml.safe_load(args.alignment.read_text())
-    print(json.dumps(prepare(definition, args.demo, args.output, args.start, args.distance, args.speed), indent=2))
+    print(json.dumps(prepare(definition, args.demo, args.output, args.start, args.distance, args.speed, args.optics),
+                     indent=2))
 
 
 if __name__ == '__main__':

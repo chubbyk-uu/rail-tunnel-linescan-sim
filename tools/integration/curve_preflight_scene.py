@@ -16,7 +16,8 @@ from ssb_tools.stage_b_scene import LINING_MESHES, load_spec, make_meshes
 
 
 def prepare(config_path, alignment_path, surface_path, template, output, joint_spec=None, angular_step_deg=None):
-    if angular_step_deg is not None and (joint_spec is None or not np.isfinite(angular_step_deg) or angular_step_deg <= 0):
+    if angular_step_deg is not None and (
+            joint_spec is None or not np.isfinite(angular_step_deg) or angular_step_deg <= 0):
         raise ValueError('angular_step_deg must be finite and positive and used with a joint spec')
     config = yaml.safe_load(config_path.read_text())
     definition = yaml.safe_load(alignment_path.read_text())
