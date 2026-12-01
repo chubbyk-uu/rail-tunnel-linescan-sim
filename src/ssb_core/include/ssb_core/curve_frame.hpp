@@ -10,6 +10,7 @@
 namespace ssb {
 struct CurveFrame {
   double x, y, heading, curvature;
+  double cosine, sine;
 };
 
 // An evenly spaced table expressed in the source lining's longitudinal coordinate.
@@ -23,8 +24,22 @@ struct CurveFrames {
     const int left = static_cast<int>(fmin(count - 2., index));
     const double t = index - left;
     const auto a = frames[left], b = frames[left + 1];
-    return {a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), a.heading + t * (b.heading - a.heading),
-            a.curvature + t * (b.curvature - a.curvature)};
+    const double offset = t * (b.heading - a.heading);
+    const double heading = a.heading + offset;
+    double c, s;
+    if (fabs(offset) <= .002) {
+      // Rotate the precomputed basis by the within-cell heading change. At
+      // .002 rad the omitted term in either expansion is below 1e-19.
+      const double z = offset * offset;
+      const double dc = 1. + z * (-.5 + z / 24.);
+      const double ds = offset * (1. + z * (-1. / 6. + z / 120.));
+      c = a.cosine * dc - a.sine * ds;
+      s = a.sine * dc + a.cosine * ds;
+    } else {
+      c = cos(heading);
+      s = sin(heading);
+    }
+    return {a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), heading, a.curvature + t * (b.curvature - a.curvature), c, s};
   }
 
   SSB_CURVE_HD double Project(double x, double y, double& lateral) const {
@@ -36,16 +51,34 @@ struct CurveFrames {
       else
         high = mid;
     }
-    double station = first + step * (low + (x - frames[low].x) / (frames[high].x - frames[low].x));
+    const double station = first + step * (low + (x - frames[low].x) / (frames[high].x - frames[low].x));
+    bool converged;
+    return Refine(x, y, lateral, station, converged);
+  }
+
+  SSB_CURVE_HD double ProjectNear(double x, double y, double& lateral, double camera_station) const {
+    bool converged;
+    const double station = Refine(x, y, lateral, camera_station, converged);
+    return converged ? station : Project(x, y, lateral);
+  }
+
+ private:
+  SSB_CURVE_HD double Refine(double x, double y, double& lateral, double station, bool& converged) const {
+    const double last = first + (count - 1) * step;
     for (int iteration = 0; iteration < 4; ++iteration) {
       const auto f = At(station);
-      const double c = cos(f.heading), s = sin(f.heading);
+      const double c = f.cosine, s = f.sine;
       lateral = -(x - f.x) * s + (y - f.y) * c;
-      station += ((x - f.x) * c + (y - f.y) * s) / (1. - f.curvature * lateral);
-      station = fmax(first, fmin(first + (count - 1) * step, station));
+      const double correction = ((x - f.x) * c + (y - f.y) * s) / (1. - f.curvature * lateral);
+      if (fabs(correction) < 1e-11 && station >= first && station <= last) {
+        converged = true;
+        return station;
+      }
+      station = fmax(first, fmin(last, station + correction));
     }
+    converged = false;
     const auto f = At(station);
-    lateral = -(x - f.x) * sin(f.heading) + (y - f.y) * cos(f.heading);
+    lateral = -(x - f.x) * f.sine + (y - f.y) * f.cosine;
     return station;
   }
 };

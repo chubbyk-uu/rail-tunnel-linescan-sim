@@ -15,7 +15,8 @@ from ssb_tools.stage_b_defects import regrid
 from ssb_tools.stage_b_scene import LINING_MESHES, load_spec, make_meshes
 
 
-def prepare(config_path, alignment_path, surface_path, template, output, joint_spec=None, angular_step_deg=None):
+def prepare(config_path, alignment_path, surface_path, template, output, joint_spec=None, angular_step_deg=None,
+            fast_optics=False):
     if angular_step_deg is not None and (
             joint_spec is None or not np.isfinite(angular_step_deg) or angular_step_deg <= 0):
         raise ValueError('angular_step_deg must be finite and positive and used with a joint spec')
@@ -65,8 +66,8 @@ def prepare(config_path, alignment_path, surface_path, template, output, joint_s
         meshes = LINING_MESHES
         assets = 'full-length textured lining with detailed joints'
         (output / 'geometry.json').write_text(json.dumps(geometry, indent=2) + '\n')
-    scene['sampling'].update(integrated_cracks=False, adaptive_area=False)
-    scene['convex_panel_visibility'] = False
+    scene['sampling'].update(integrated_cracks=fast_optics, adaptive_area=False)
+    scene['convex_panel_visibility'] = fast_optics
     scene['curve_frames'] = dict(step_m=float(stations[1]-stations[0]),
                                  frames=np.column_stack((xy, heading, curvature)).tolist())
 
@@ -99,5 +100,6 @@ if __name__ == '__main__':
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--joint-spec', type=Path, help='generate indexed optical panel, groove and mortar meshes')
     parser.add_argument('--angular-step-deg', type=float, help='override the joint spec circumferential sampling')
+    parser.add_argument('--fast-optics', action='store_true', help='integrate ordinary curved-wall pixels analytically')
     a = parser.parse_args()
-    prepare(a.config, a.alignment, a.surface, a.template, a.output, a.joint_spec, a.angular_step_deg)
+    prepare(a.config, a.alignment, a.surface, a.template, a.output, a.joint_spec, a.angular_step_deg, a.fast_optics)

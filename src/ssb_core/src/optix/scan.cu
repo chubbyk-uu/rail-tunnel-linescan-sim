@@ -184,7 +184,10 @@ __device__ bool Hit(const DeviceRow& row,float tangent,float scan_tangent,double
   *x=params.frame_x+double(origin.x)+t*direction->x;
   double y = origin.y + t * direction->y, z = origin.z + t * direction->z;
   *point=make_float3(float(double(origin.x)+t*direction->x),float(y),float(z));*primitive=tri;
-  if (params.curve.count) *x = params.curve.Project(*x, y, y);
+  if (params.curve.count) {
+    *x = params.integrated_cracks ? params.curve.ProjectNear(*x, y, y, row.curve_station)
+                                  : params.curve.Project(*x, y, y);
+  }
   *q = params.radius * atan2(y, z - params.axis_z);
   return *x>=params.x_min&&*x<=params.x_max;
 }
@@ -222,10 +225,72 @@ __device__ float GrooveConcrete(double x,double q) {
   return params.groove_albedo*(1.f+params.groove_detail_contrast*(Detail(x+.371,q+.529)-1.f));
 }
 __device__ bool TexturedConcrete(unsigned material) { return material == 0 || material == ssb::kOpticalBevelMaterial; }
-__device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned primitive,double x,double q,float4 tex,float3 crack=make_float3(-1.f,0.f,-1.f),unsigned visibility=~0u) {
-  uint3 tri=params.triangles[primitive];
-  float3 normal=Unit(Cross(Sub(params.vertices[tri.y],params.vertices[tri.x]),Sub(params.vertices[tri.z],params.vertices[tri.x])));
-  if(Dot(normal,view)>0) normal=Mul(normal,-1.f); // double-sided optical lining, inward visible normal
+__device__ float3 FacingNormal(float3 view, unsigned primitive) {
+  const uint3 tri = params.triangles[primitive];
+  const float3 normal = Unit(
+      Cross(Sub(params.vertices[tri.y], params.vertices[tri.x]), Sub(params.vertices[tri.z], params.vertices[tri.x])));
+  return Dot(normal, view) > 0 ? Mul(normal, -1.f) : normal;
+}
+__device__ float3 PanelTangent(float3 normal, double station) {
+  float3 along = make_float3(1, 0, 0);
+  if (params.curve.count) {
+    const auto frame = params.curve.At(station);
+    along = make_float3(frame.cosine, frame.sine, 0);
+  }
+  return Unit(Sub(along, Mul(normal, Dot(normal, along))));
+}
+__device__ float Beam(const DeviceRow& row, float3 point, double x, double q) {
+  double dqx = q - row.optical_q;
+  if (dqx > params.tex_period * .5) dqx -= params.tex_period;
+  if (dqx < -params.tex_period * .5) dqx += params.tex_period;
+  float ax = 2.f * float(x - row.origin_x - params.lamp_axial) / params.footprint_x,
+        aq = 2.f * float(dqx) / params.footprint_q;
+  if (row.body_pose) {
+    const float3 optical = make_float3(row.optical[0], row.optical[1], row.optical[2]);
+    const float3 scan = make_float3(row.scan[0], row.scan[1], row.scan[2]);
+    const float3 axis = Unit(Cross(scan, optical));
+    const float3 centre = Add(
+        make_float3(float(row.origin_x - params.frame_x), row.origin_y, row.origin_z),
+        Add(Mul(axis, params.lamp_axial), Add(Mul(scan, params.lamp_tangential), Mul(optical, params.lamp_radial))));
+    const float3 delta = Sub(point, centre);
+    const float forward = fmaxf(1e-6f, Dot(delta, optical));
+    ax = 2.f * params.radius * Dot(delta, axis) / (forward * params.footprint_x);
+    aq = 2.f * params.radius * atan2f(Dot(delta, scan), forward) / params.footprint_q;
+  }
+  ax *= ax;
+  ax *= ax;
+  ax *= ax;
+  aq *= aq;
+  aq *= aq;
+  aq *= aq;
+  return expf(-.69314718056f * (ax + aq));
+}
+struct PanelLighting {
+  float3 normal, tangent, bitangent;
+  float beam;
+  float3 direction[4];
+  float attenuation[4];
+};
+__device__ PanelLighting PreparePanelLighting(const DeviceRow& row, float3 point, float3 view, unsigned primitive,
+                                              double x, double q) {
+  PanelLighting lighting;
+  lighting.normal = FacingNormal(view, primitive);
+  lighting.tangent = PanelTangent(lighting.normal, x);
+  lighting.bitangent = Mul(Unit(Cross(lighting.normal, lighting.tangent)), -1.f);
+  lighting.beam = Beam(row, point, x, q);
+#pragma unroll
+  for (unsigned i = 0; i < 4; ++i) {
+    const float3 delta = Sub(LampSample(row, i), point);
+    const float distance = sqrtf(Dot(delta, delta));
+    lighting.direction[i] = Mul(delta, 1.f / distance);
+    lighting.attenuation[i] = float(params.radius * params.radius) / (distance * distance);
+  }
+  return lighting;
+}
+__device__ float Shade(const DeviceRow& row, float3 point, float3 view, unsigned primitive, double x, double q,
+                       float4 tex, float3 crack = make_float3(-1.f, 0.f, -1.f), unsigned visibility = ~0u,
+                       const PanelLighting* lighting = nullptr) {
+  float3 normal = lighting ? lighting->normal : FacingNormal(view, primitive);
   // Materials: 0 lining panel and chamfers (texture, normal map, cracks); 1 groove walls/floor
   // (dusty concrete, face normal); 2 joint filler (mortar); 3 gasket/void behind the contact gap;
   // 4 chamfers and joint transitions retain the panel texture but use geometric normals.
@@ -268,37 +333,23 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
   }
   if(!params.light_enabled) return albedo;
   if (material == 0) {
-    float3 along = make_float3(1, 0, 0);
-    if (params.curve.count) {
-      const auto frame = params.curve.At(x);
-      along = make_float3(cos(frame.heading), sin(frame.heading), 0);
-    }
-    float3 tangent = Unit(Sub(along, Mul(normal, Dot(normal, along))));
-    float3 bitangent=Unit(Cross(normal,tangent));
-    // At theta=0 the positive q tangent is +y; inward normal cross +x is -y.
-    bitangent=Mul(bitangent,-1.f);
+    const float3 tangent = lighting ? lighting->tangent : PanelTangent(normal, x);
+    // At theta=0 the positive q tangent is +y.
+    const float3 bitangent = lighting ? lighting->bitangent : Mul(Unit(Cross(normal, tangent)), -1.f);
     // normal_scale is 1 in production (exact); 0 isolates normal-map shading in diagnostics.
     const float nx=tex.z*params.normal_scale,nq=tex.w*params.normal_scale;
     float nz=sqrtf(fmaxf(0.f,1.f-nx*nx-nq*nq));
     normal=Unit(Add(Mul(normal,nz),Add(Mul(tangent,nx),Mul(bitangent,nq))));
   }
-  double dqx=q-row.optical_q;
-  if(dqx>params.tex_period*.5) dqx-=params.tex_period;
-  if(dqx<-params.tex_period*.5) dqx+=params.tex_period;
-  float ax=2.f*float(x-row.origin_x-params.lamp_axial)/params.footprint_x,aq=2.f*float(dqx)/params.footprint_q;
-  if(row.body_pose) {
-    const float3 optical=make_float3(row.optical[0],row.optical[1],row.optical[2]);
-    const float3 scan=make_float3(row.scan[0],row.scan[1],row.scan[2]);
-    const float3 axis=Unit(Cross(scan,optical));
-    const float3 centre=Add(make_float3(float(row.origin_x-params.frame_x),row.origin_y,row.origin_z),
-      Add(Mul(axis,params.lamp_axial),Add(Mul(scan,params.lamp_tangential),Mul(optical,params.lamp_radial))));
-    const float3 delta=Sub(point,centre);
-    const float forward=fmaxf(1e-6f,Dot(delta,optical));
-    ax=2.f*params.radius*Dot(delta,axis)/(forward*params.footprint_x);
-    aq=2.f*params.radius*atan2f(Dot(delta,scan),forward)/params.footprint_q;
+  if (lighting) {
+    const float diffuse = 1.f - .12f * tex.y * tex.y;
+    float direct = 0.f;
+#pragma unroll
+    for (unsigned i = 0; i < 4; ++i)
+      direct += fmaxf(0.f, Dot(normal, lighting->direction[i])) * diffuse * lighting->attenuation[i];
+    return albedo * (lighting->beam * (direct * .25f) + params.indirect_fill);
   }
-  ax*=ax;ax*=ax;ax*=ax;aq*=aq;aq*=aq;aq*=aq;
-  float beam=expf(-.69314718056f*(ax+aq));
+  const float beam = Beam(row, point, x, q);
   float intensity=0;
   const bool trace_shadows =
       visibility == ~0u && params.shadows &&
@@ -332,9 +383,17 @@ __device__ float Shade(const DeviceRow& row,float3 point,float3 view,unsigned pr
 }
 // Local affine footprint in metric (x,q); curvature across a ~0.2 mm pixel
 // is negligible compared with the float triangle intersection precision.
-__device__ double2 MetricDelta(float3 delta,float3 point) {
+__device__ double2 MetricDelta(float3 delta, float3 point, double station) {
   double y=point.y,z=double(point.z)-params.axis_z;
-  return make_double2(delta.x,params.radius*(z*delta.y-y*delta.z)/(y*y+z*z));
+  double longitudinal = delta.x, lateral = delta.y;
+  if (params.curve.count) {
+    const auto frame = params.curve.At(station);
+    const double c = frame.cosine, s = frame.sine;
+    y = -(params.frame_x + point.x - frame.x) * s + (point.y - frame.y) * c;
+    longitudinal = (delta.x * c + delta.y * s) / (1. - frame.curvature * y);
+    lateral = -delta.x * s + delta.y * c;
+  }
+  return make_double2(longitudinal, params.radius * (z * lateral - y * delta.z) / (y * y + z * z));
 }
 __device__ float3 PixelWorldDelta(const DeviceRow& row,float3 point,float tangent,unsigned primitive,bool across,float step) {
   uint3 tri=params.triangles[primitive];
@@ -420,10 +479,13 @@ __device__ bool IntegratedPixel(unsigned u,unsigned r,const DeviceRow& centre,do
   // Return false at real material/geometry boundaries: retain the full-ray path.
   // Coplanar diagonals and smooth cylindrical facets do not force oversampling.
   if(params.light_enabled && params.shadows && !params.convex_panel_visibility)return false;
+  // Only the nominal concrete shell is covered by the curved-panel visibility
+  // assumption. Groove floors, bevels and their transitions retain full rays.
+  if (params.curve.count && params.face_material[primitive] != 0) return false;
+  if (CriticalMargin(point, primitive) < .0006f) return false;
   float3 world_a=PixelWorldDelta(centre,point,params.tangents[u],primitive,true,params.pixel_steps[u].x);
   float3 world_b=PixelWorldDelta(centre,point,params.tangents[u],primitive,false,params.pixel_steps[u].y);
-  double2 a=MetricDelta(world_a,point),b=MetricDelta(world_b,point);
-  if(CriticalMargin(point,primitive)<.0006f)return false;
+  double2 a = MetricDelta(world_a, point, x), b = MetricDelta(world_b, point, x);
   float3 points[3],dirs[3];double xs[3],qs[3];unsigned ids[3];
   for(unsigned t=0;t<3;++t) {
     if(t==1){points[t]=point;dirs[t]=direction;xs[t]=x;qs[t]=q;ids[t]=primitive;}
@@ -456,11 +518,18 @@ __device__ bool IntegratedPixel(unsigned u,unsigned r,const DeviceRow& centre,do
     // Box-integrate the texture over the pixel footprint without extra rays:
     // stratified taps on the local affine (x,q) footprint around this frame's hit.
     float4 mean=make_float4(0,0,0,0);float shaded=0;
+    // The bend tangent and emitter geometry vary negligibly across a submillimetre pixel.
+    const bool share_lighting =
+        params.curve.count && params.light_enabled && params.light_samples == 4 && !params.texture_prefilter;
+    PanelLighting lighting;
+    if (share_lighting) lighting = PreparePanelLighting(row, points[t], dirs[t], ids[t], xs[t], qs[t]);
     for(unsigned sy=0;sy<n;++sy)for(unsigned sx=0;sx<n;++sx) {
       double fx=(sx+.5)/n-.5,fy=(sy+.5)/n-.5,tx=xs[t]+a.x*fx+b.x*fy,tq=qs[t]+a.y*fx+b.y*fy;
       float4 tex;if(!Surface(tx,tq,&tex))return false;
       if(params.texture_prefilter)mean=make_float4(mean.x+tex.x,mean.y+tex.y,mean.z+tex.z,mean.w+tex.w);
-      else shaded+=Shade(row,points[t],dirs[t],ids[t],tx,tq,tex,coverage,visibility);
+      else
+        shaded += Shade(row, points[t], dirs[t], ids[t], tx, tq, tex, coverage, visibility,
+                        share_lighting ? &lighting : nullptr);
     }
     const float w=1.f/(n*n);
     sum+=params.texture_prefilter?Shade(row,points[t],dirs[t],ids[t],xs[t],qs[t],make_float4(mean.x*w,mean.y*w,mean.z*w,mean.w*w),coverage,visibility):shaded*w;

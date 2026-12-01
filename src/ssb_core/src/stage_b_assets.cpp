@@ -119,14 +119,13 @@ StageBAssets::StageBAssets(const Config& c) {
     Need(rows.is_array() && rows.size() >= 2 && rows.size() <= 10000 && curve_step > 0 && curve_step <= .02 &&
              std::abs(x0 + curve_step * (rows.size() - 1) - c.tunnel_x_max_m) < 1e-8,
          "invalid curve table domain");
-    Need(!integrated_cracks && !adaptive_area && !convex_panel_visibility,
-         "curved scenes require full ray sampling and explicit visibility");
+    Need(!adaptive_area, "curved scenes require calibrated full or integrated sampling");
     for (const auto& row : rows) {
       const auto f = row.get<std::array<double, 4>>();
       Need(std::all_of(f.begin(), f.end(), [](double value) { return std::isfinite(value); }) &&
                std::abs(f[3]) <= .04 && (curve_frames.empty() || f[0] > curve_frames.back().x),
            "curve must increase along world X with bounded curvature");
-      curve_frames.push_back({f[0], f[1], f[2], f[3]});
+      curve_frames.push_back({f[0], f[1], f[2], f[3], std::cos(f[2]), std::sin(f[2])});
     }
   }
   light_samples=scene.at("lamp").at("samples");
@@ -274,7 +273,7 @@ StageBAssets::FootprintWindow StageBAssets::Window(const HeadPose& world, double
     const auto curve = Curve();
     h.origin[0] = curve.Project(world.origin[0], world.origin[1], h.origin[1]);
     const auto frame = curve.At(h.origin[0]);
-    const double c = std::cos(frame.heading), s = std::sin(frame.heading);
+    const double c = frame.cosine, s = frame.sine;
     for (auto* direction : {&h.optical, &h.line, &h.scan}) {
       const auto [x, y, z] = *direction;
       *direction = {c * x + s * y, -s * x + c * y, z};
@@ -306,12 +305,13 @@ StageBAssets::FootprintWindow StageBAssets::Window(const HeadPose& world, double
   }
   int ix0=std::max(0,int(std::floor((h.origin[0]-half_x-x0)/(core*dx))));
   int ix1=std::min(int(nx)-1,int(std::floor((h.origin[0]+half_x-x0)/(core*dx))));
-  return {ix0,ix1,tunnel_radius*theta,half_q};
+  return {ix0, ix1, tunnel_radius * theta, half_q, h.origin[0]};
 }
-std::set<unsigned> StageBAssets::Footprint(const HeadPose& h,double pixel_step,double max_tan) const {
+double StageBAssets::AppendFootprint(const HeadPose& h, double pixel_step, double max_tan,
+                                     std::vector<unsigned>& result) const {
   const auto win=Window(h,pixel_step,max_tan);
-  const int ix0=win.ix0,ix1=win.ix1;const double centre=win.centre_q,half_q=win.half_q;
-  std::set<unsigned> result;
+  const int ix0 = win.ix0, ix1 = win.ix1;
+  const double centre = win.centre_q, half_q = win.half_q;
   // Periodic q tiles have a truncated final core: use physical period, never nq*core*dq.
   // Tile iq covers [q0+iq*w, min(q0+period, q0+(iq+1)*w)]; collect the tiles overlapping the
   // window shifted by -1/0/+1 periods (same inclusive test as a scan over all tiles).
@@ -322,10 +322,16 @@ std::set<unsigned> StageBAssets::Footprint(const HeadPose& h,double pixel_step,d
     int first=std::max(0,int(std::ceil(lo/w))-1), last=std::min(int(nq)-1,int(std::floor(hi/w)));
     for(int iq=first;iq<=last;++iq) {
       double tlo=iq*w,thi=std::min(period,tlo+w);
-      if(thi>=lo&&tlo<=hi) for(int ix=ix0;ix<=ix1;++ix) result.insert(iq*nx+ix);
+      if (thi >= lo && tlo <= hi)
+        for (int ix = ix0; ix <= ix1; ++ix) result.push_back(iq * nx + ix);
     }
   }
-  return result;
+  return win.camera_station;
+}
+std::set<unsigned> StageBAssets::Footprint(const HeadPose& h, double pixel_step, double max_tan) const {
+  std::vector<unsigned> tiles;
+  AppendFootprint(h, pixel_step, max_tan, tiles);
+  return {tiles.begin(), tiles.end()};
 }
 bool StageBAssets::CpuHit(const HeadPose& h, double tangent, double scan_tangent, double* x, double* q,
                           const LocalGeometry* curved_mesh) const {

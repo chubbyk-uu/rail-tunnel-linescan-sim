@@ -68,8 +68,13 @@ struct StageBAssets {
   unsigned crack_nx=0, crack_nq=0;
   std::vector<SurfaceTexel> ReadTile(unsigned index) const;
   // Conservative texture window of one camera line: x tile columns and a periodic q interval.
-  struct FootprintWindow { int ix0, ix1; double centre_q, half_q; };
+  struct FootprintWindow {
+    int ix0, ix1;
+    double centre_q, half_q, camera_station;
+  };
   FootprintWindow Window(const HeadPose& h, double pixel_tangent_step, double max_tangent) const;
+  double AppendFootprint(const HeadPose& h, double pixel_tangent_step, double max_tangent,
+                         std::vector<unsigned>& tiles) const;
   std::set<unsigned> Footprint(const HeadPose& h, double pixel_tangent_step, double max_tangent) const;
   bool CpuHit(const HeadPose& h, double tangent, double scan_tangent, double* x, double* q,
               const LocalGeometry* curved_mesh = nullptr) const;

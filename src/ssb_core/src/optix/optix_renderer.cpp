@@ -470,7 +470,11 @@ void OptixRenderer::Render(const std::vector<RowJob>& jobs, std::vector<uint8_t>
   const size_t n = jobs.size();
   if (n == 0 || n > s.capacity) throw std::invalid_argument("render batch size out of range");
   std::vector<DeviceRow> rows(n*s.params.row_stride);
-  std::vector<std::set<unsigned>> footprints(s.assets?n:0);
+  const size_t tile_count = s.assets ? size_t(s.assets->nx) * s.assets->nq : 0;
+  const double max_tangent = std::abs(s.config.PixelTangent(0));
+  std::vector<std::vector<unsigned>> footprints(s.assets ? n : 0);
+  std::vector<size_t> tile_row(tile_count);
+  std::vector<unsigned> sample_tiles;
   auto prep_start=std::chrono::steady_clock::now();
   for (size_t i = 0; i < n; ++i) for(unsigned sample=0;sample<s.params.row_stride;++sample) {
     PoseSample pose=jobs[i].pose;
@@ -491,28 +495,41 @@ void OptixRenderer::Render(const std::vector<RowJob>& jobs, std::vector<uint8_t>
     for(int k=0;k<3;++k) {r.optical[k]=h.optical[k];r.line[k]=h.line[k];r.scan[k]=h.scan[k];}
     r.optical_q=s.config.tunnel_radius_m*std::atan2(double(r.optical[1]),double(r.optical[2]));
     if(s.assets) {
-      const auto required=s.assets->Footprint(h,s.params.pixel_step,std::abs(s.config.PixelTangent(0)));
-      footprints[i].insert(required.begin(),required.end());
+      sample_tiles.clear();
+      r.curve_station = s.assets->AppendFootprint(h, s.params.pixel_step, max_tangent, sample_tiles);
+      for (auto id : sample_tiles) {
+        if (tile_row[id] == i + 1) continue;
+        tile_row[id] = i + 1;
+        footprints[i].push_back(id);
+      }
     }
   }
   s.footprint_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-prep_start).count();
   pixels.resize(n*s.params.width);hits.resize(n*s.debug_columns.size()*2);
   size_t first=0;
+  std::vector<unsigned char> needed(tile_count);
+  std::vector<unsigned> new_tiles;
   while(first<n) {
     size_t end=first;std::set<unsigned> required;
     while(end<n) {
       if(s.assets) {
         if(OpticalFrame(rows[end*s.params.row_stride].origin_x)!=
            OpticalFrame(rows[first*s.params.row_stride].origin_x)) break;
-        auto combined=required;combined.insert(footprints[end].begin(),footprints[end].end());
-        if(combined.size()>s.assets->cache_slots) break;
-        required=std::move(combined);
+        new_tiles.clear();
+        for (auto id : footprints[end])
+          if (!needed[id]) new_tiles.push_back(id);
+        if (required.size() + new_tiles.size() > s.assets->cache_slots) break;
+        for (auto id : new_tiles) {
+          needed[id] = 1;
+          required.insert(id);
+        }
       }
       ++end;
     }
     if(end==first) throw std::runtime_error("Stage B row footprint exceeds texture budget");
     if(s.assets) s.SetFrame(OpticalFrame(rows[first*s.params.row_stride].origin_x));
     s.LoadTiles(required);
+    for (auto id : required) needed[id] = 0;
     const size_t count=end-first, hit_values=count*s.debug_columns.size()*2;
     s.params.row_count=count;
     auto launch_start=std::chrono::steady_clock::now();

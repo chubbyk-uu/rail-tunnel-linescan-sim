@@ -554,6 +554,72 @@ TEST_F(SurfaceFixture, NormalMapScaleIsExactAtOneAndRemovesTiltedShadingAtZero) 
   for(double invalid:{-.1,1.1}) {scene["normal_map_scale"]=invalid;SaveScene();EXPECT_THROW(StageBAssets bad(c),std::runtime_error);}
 }
 
+TEST_F(SurfaceFixture, CurvedIntegratedPixelsTrackFullRaysAtAnAuthoredCrack) {
+  constexpr double bend = 30.;
+  constexpr double step = .02;
+  nlohmann::json frames = nlohmann::json::array();
+  for (int i = 0; i <= 1150; ++i) {
+    const double x = c.tunnel_x_min_m + i * step;
+    const double yaw = x / bend;
+    frames.push_back({bend * std::sin(yaw), bend * (1. - std::cos(yaw)), yaw, 1. / bend});
+  }
+  scene["curve_frames"] = {{"step_m", step}, {"frames", frames}};
+  scene["lamp"].update({{"enabled", true},
+                        {"shadows", true},
+                        {"samples", 4},
+                        {"length_m", .02},
+                        {"width_m", .02},
+                        {"offset_axial_m", -.115},
+                        {"offset_tangential_m", 0.},
+                        {"offset_radial_m", 0.}});
+  scene["sampling"] = {
+      {"area_axis_samples", 16}, {"area_pattern", "rooks"}, {"time_samples", 3}, {"texture_footprint_samples", 2}};
+  scene["crack_optics"] = {{"model", "flat_v1"},
+                           {"interior_ratio", .12},
+                           {"interior_variation", 0.},
+                           {"edge_band_m", .0001},
+                           {"edge_darkening", .15}};
+  c.width = 160;
+  c.fov_at_nominal_m = .032;
+  c.debug_column_stride = 8;
+  std::vector<RowJob> jobs(15);
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    auto& pose = jobs[i].pose;
+    pose.yaw = 8. / bend;
+    pose.body_valid = 1;
+    pose.x = bend * std::sin(pose.yaw);
+    pose.y = bend * (1. - std::cos(pose.yaw));
+    pose.z = c.base_reference_z_m;
+    pose.theta = (.5 + (int(i) - 7) * .00012) / c.tunnel_radius_m;
+    pose.omega = c.NominalOmega();
+    pose.v = .2 * std::cos(pose.yaw);
+    pose.vy = .2 * std::sin(pose.yaw);
+    pose.yaw_rate = .2 / bend;
+  }
+  auto render = [&](bool accelerated) {
+    scene["sampling"]["integrated_cracks"] = accelerated;
+    scene["convex_panel_visibility"] = accelerated;
+    SaveScene();
+    OptixRenderer renderer(c, DefaultPtxPath(), jobs.size());
+    EXPECT_EQ(renderer.Describe().at("integrated_cracks"), accelerated);
+    std::vector<uint8_t> pixels;
+    std::vector<double> hits;
+    renderer.Render(jobs, pixels, hits);
+    return std::make_pair(pixels, hits);
+  };
+  const auto ref = render(false), fast = render(true);
+  ASSERT_EQ(ref.second.size(), fast.second.size());
+  double max_hit_error = 0.;
+  for (size_t i = 0; i < ref.second.size(); ++i)
+    max_hit_error = std::max(max_hit_error, std::abs(ref.second[i] - fast.second[i]));
+  EXPECT_LE(max_hit_error, 1e-9);  // The seeded and global projections converge to the same wall coordinates.
+  auto [min_code, max_code] = std::minmax_element(ref.first.begin(), ref.first.end());
+  EXPECT_GT(*max_code - *min_code, 20);
+  int worst = 0;
+  for (size_t i = 0; i < ref.first.size(); ++i) worst = std::max(worst, std::abs(int(ref.first[i]) - fast.first[i]));
+  EXPECT_LE(worst, 8);
+}
+
 TEST_F(SurfaceFixture, SensorNoiseIsDeterministicAcrossBatchingForBothIntegrationPaths) {
   c.truth.sensor_noise.enabled=true;
   std::vector<RowJob> jobs(37);
