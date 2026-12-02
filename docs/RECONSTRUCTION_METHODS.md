@@ -1,6 +1,6 @@
 # D2/D3 算法与支撑实现
 
-现行模型说明，不是新的精度结果。规范见 [重建设计](design/RECONSTRUCTION.md)，命令见 [STAGE_D](STAGE_D.md)，实测见 [里程碑](MILESTONE_20M.md)。
+本页说明 D2/D3 的默认算法和直道综合模式。命令见 [阶段 D](STAGE_D.md)，实测见 [20 米直道](MILESTONE_20M.md)及 [40 米 S 弯](MILESTONE_S_CURVE_40M.md)。S 弯冻结方案的分段和深度参数见 [复现入口](STAGE_D.md#40-米冻结验收复现)。
 
 ## D2 匹配与环缝处理
 

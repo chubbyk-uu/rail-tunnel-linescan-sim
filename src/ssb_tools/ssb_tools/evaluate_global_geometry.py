@@ -217,10 +217,8 @@ def map_points(model, coefficients, x, q, rows, camera, truth, mesh, workers=1, 
     return tuple(np.concatenate(values) for values in zip(*parts))
 
 
-def map_chunk(chunk, model, coefficients, rows, camera, truth, mesh, use_relief=True):
-    x, q = chunk
-    points = np.full((len(x), 2), np.nan)
-    material = np.full(len(x), -1, np.int16)
+def select_sources(model, coefficients, x, q, use_relief=True):
+    """Resolve the most central supported source as the raster does."""
     selected_band = np.full(len(x), -1, np.int16)
     best = np.full(len(x), -np.inf)
     selected = np.zeros(len(x), MATCH)
@@ -229,10 +227,18 @@ def map_chunk(chunk, model, coefficients, rows, camera, truth, mesh, use_relief=
         use = valid & (score > best)
         selected[use] = table[use]
         best[use] = score[use]
-    valid = np.isfinite(best)
+        selected_band[use] = band
+    return selected, selected_band
+
+
+def map_chunk(chunk, model, coefficients, rows, camera, truth, mesh, use_relief=True):
+    x, q = chunk
+    points = np.full((len(x), 2), np.nan)
+    material = np.full(len(x), -1, np.int16)
+    selected, selected_band = select_sources(model, coefficients, x, q, use_relief)
+    valid = selected_band >= 0
     if valid.any():
         points[valid], material[valid] = mesh_points(selected[valid], 'a', rows, camera, truth, mesh)
-        selected_band[valid] = selected['band_a'][valid]
     model.sampler.native.release()
     return points, material, selected_band
 

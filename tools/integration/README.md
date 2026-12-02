@@ -19,6 +19,8 @@
 | `band_matching.py ...` | 只迁移公开 D1 产物、子进程禁读其他工作区数据时复现 D2 | 已有 D1 结果 | 修改 D2 或读取审计之后 |
 | `global_optimization.py ...` | 用迁移后的公开产物和原图块复现 D3，不读真值资产 | 已有 D1/D2 结果 | 修改 D3 之后 |
 | `wall_coverage_scale.py --reference R --calibration C --output DIR` | 20 m / 240° 覆盖规划在合成公开传感器表上的资源回归（不是真实采集） | 参考会话的 `observable_config` 与标定 | 修改壁面覆盖规划之后 |
+| `curve_40m_holdout.py --capture C --replay R --calibration CAL --output DIR` | 40 m S 弯冻结重建与换圈验收，可用 `--verify-offline` 复核成图 | 已完成的原始会话和独立重成像、配对标定、CUDA 和 OptiX | 复现冻结验收或核验已有结果 |
+| `curve_mosaic_diagnostics.py --session C --offline R --output DIR` | 独立重探射线测段界、首尾漂移和最长完整裂缝 | 已验证的 S 弯成图、原始会话和光学资产，OptiX | 补查 40 m 成图几何与裂缝保留情况 |
 
 ## 已知状态
 

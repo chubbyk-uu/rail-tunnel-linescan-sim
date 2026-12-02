@@ -1246,5 +1246,45 @@
       "docs/media/reconstruction_joint_optimized.png": "3a235beed88dafa82566931f82fc2cb7dd5f27856e9f077d0e572bf5e2e4bbf4",
       "docs/media/reconstruction_crack_raw.png": "4504cb847c704062df8f65336232a6faa40d78b5d411ca9d57e537c3163372ca"
     }
+  },
+  "s_curve_40m": {
+    "date": "2026-12-02",
+    "frozen_commit": "6b9b10b97595be34e7266fd043db44ec4c33edc7",
+    "crack_seed": 73164283,
+    "mosaic_provenance": "local_data/stage_b/s_curve_holdout_73164283/offline/mosaic/provenance.json",
+    "mosaic_provenance_sha256": "0a82244d493ee49d0fd99779bfb3cf3dfea87871b6815dcbe5f79400ef24c4c0",
+    "files": [
+      {
+        "file": "s_curve_40m_mosaic.png",
+        "bytes": 669327,
+        "width": 1786,
+        "height": 515,
+        "sha256": "7d9c6141c4e384119dd1730a64dc485fc6107cc843128b14286fc231425a9221",
+        "source": "local_data/stage_b/s_curve_holdout_73164283/offline/mosaic/optimized/preview.png",
+        "source_sha256": "7d9c6141c4e384119dd1730a64dc485fc6107cc843128b14286fc231425a9221",
+        "export": "byte-for-byte copy of the frozen optimized overview",
+        "stride": 112
+      },
+      {
+        "file": "s_curve_40m_mosaic_detail.png",
+        "bytes": 268312,
+        "width": 1200,
+        "height": 420,
+        "sha256": "e267b58352bdb9cb709d2a3f4cefbc09ae60a7859ad82f6bddae91278d630108",
+        "source": "local_data/stage_b/s_curve_holdout_73164283/offline/mosaic/optimized/mosaic_u16.npy",
+        "source_sha256": "0568f34e3ec9e8218882f9289d3759654cffdf442a042617ca9c9df466dfd8cf",
+        "export": "native crop, fixed DN display, 1 output pixel per image pixel",
+        "row_slice": [
+          31182,
+          31602
+        ],
+        "column_slice": [
+          47403,
+          48603
+        ],
+        "dx_m": 0.0002,
+        "dq_m": 0.00019999953231409427
+      }
+    ]
   }
 }

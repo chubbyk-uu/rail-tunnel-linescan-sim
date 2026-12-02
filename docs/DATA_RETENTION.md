@@ -1,14 +1,15 @@
 # 数据保留与安全清理
 
-更新 2026-12-01。长期保留当前隧道环境及源素材、测试必要的小样本或夹具生成器。历史采集、拼接和实验资产可按需再生成。当前 40 m S 弯采集与独立重成像保留到后续重建验收。
+更新 2026-12-02。长期保留当前隧道环境及源素材、测试必要的小样本或夹具生成器。40 m S 弯验收已完成，当前保留的会话和环境依赖如下。历史原图及拼接可按任务需要重新生成。
 
 ## 当前保留范围
 
 | 内容 | 位置 |
 |---|---|
 | 当前默认隧道、机器人、光学资产与配套标定 | `local_data/stage_b/contact_demo_buffered/`，约 1.83 GiB，全部运行资源位于包内 |
-| 40 m S 弯采集与独立重成像 | `local_data/stage_b/s_curve_gui_full_20261201_144608/`，约 36 GiB，含原图、元数据、验收报告和运行输入 |
-| 40 m S 弯环境依赖 | `local_data/cleanup_20261201/cleanup_plan.json` 的 `kept_asset_files` 列出原路径，包括配对标定、光学网格、裂缝、贴图、钢轨、轨枕及扣件。旧目录中这些文件仍由本次采集配置或场景引用 |
+| 40 m S 弯 GUI 会话 | `local_data/stage_b/s_curve_gui_full_20261201_144608/`，含原图、独立重成像及当前冻结验收引用的运行世界 |
+| 40 m S 弯冻结验收会话 | `local_data/stage_b/s_curve_holdout_73164283/`，含原始采集、独立重成像、成图及专项证据 |
+| 40 m S 弯环境依赖 | 2026-12-01 的环境清单在 `local_data/cleanup_20261201/cleanup_plan.json`。冻结场景还引用 `s_curve_holdout_58472619/optics/` 的光学网格，以及 `s_curve_coverage_preflight/surface/` 的贴图配方。清理前逐项核对这些依赖 |
 | 当前环境的官网源素材 | `local_data/stage_b/sources/`，约 0.61 GiB |
 | 测试必要的小样本与生成器 | Git 中的 `src/**/test/`、配置和 `assets/cracks/generated/`；常规测试运行时生成夹具，不常驻完整 3 m/20 m 数据 |
 | 本轮盘点、验证与清理记录 | `local_data/test_dependency_inventory_20261104/`、`local_data/cleanup_20261104/`；小型清单和日志，不含已删除数据的备份 |
