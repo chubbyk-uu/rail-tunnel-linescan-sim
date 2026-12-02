@@ -9,10 +9,17 @@
 | 图 | 取样 |
 |---|---|
 | [全长概览](s_curve_40m_mosaic.png) | 逐字节复制 `offline/mosaic/optimized/preview.png`，1786×515 像素，原图网格步长 112 |
-| [环缝与裂缝局部](s_curve_40m_mosaic_detail.png) | 从 `mosaic_u16.npy` 读取 `[31182:31602, 47403:48603]`，1200×420 像素，固定 DN 映射及 1:1 像素大小 |
+| [原始条带与优化图对照](s_curve_40m_comparison.png) | 1048×1092 像素，包含 8–11 m 的顶部 60° 概览及两组 512×192 像素的原尺度局部 |
 
-局部中心在约 9.60 m 的裂缝和环缝交叉处，沿程取约 0.24 m，周向取约 0.084 m。导出只进行固定 DN 显示转换。
-原始成图哈希、裁切坐标和两张 PNG 的哈希均在 [媒体清单](manifest.json)。
+左侧概览以每圈首个可用曝光的里程固定摆放原始 Mono8。环缝与裂缝局部以优化图约 9.60 m 和 9.67 m 的公开取样
+定位原始曝光，左右裁切框分别定位。每组原始局部在单圈内固定一处编码器锚点，保留圈内运动形成的倾斜。
+右侧直接从归档的未融合成图取像素，使用与直道一致的固定 DN 0–255 显示。源哈希、裁切框和曝光锚点见 [媒体清单](manifest.json)。
+
+```bash
+source install/setup.bash
+r=local_data/stage_b/s_curve_holdout_73164283
+python3 tools/export_s_curve_readme.py --offline "$r/offline" --output "$r/readme_comparison_NEW"
+```
 
 ## 20米里程碑对比（2026-10-05）
 

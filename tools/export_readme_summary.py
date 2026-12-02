@@ -12,6 +12,33 @@ from ssb_tools.provenance import stage_record
 from ssb_tools.session import read_json, sha256_file
 
 
+def comparison_canvas(panels):
+    width = 1048
+    height = 58+sum(40+p['images'][0].shape[0]+16 for p in panels)+32
+    canvas = Image.new('RGB', (width, height), '#202124')
+    draw = ImageDraw.Draw(canvas)
+    try:
+        font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 18)
+    except OSError:
+        font = ImageFont.load_default()
+    draw.text((12, 14), 'RAW HELIX', font=font, fill='white')
+    draw.text((548, 14), 'CALIBRATED + OPTIMIZED', font=font, fill='white')
+    boxes, y = [], 58
+    for panel in panels:
+        left, right = panel['images']
+        if left.shape != right.shape or left.ndim not in (2, 3) or not 0 < left.shape[1] <= 512:
+            raise ValueError('comparison panels must share a grid no wider than 512 pixels')
+        draw.text((12, y), panel['label'], font=font, fill='#d4d4d4')
+        y += 40
+        for column, pixels in enumerate((left, right)):
+            x = column*536+(512-pixels.shape[1])//2
+            canvas.paste(Image.fromarray(pixels), (x, y))
+            boxes.append([x, y, x+pixels.shape[1], y+pixels.shape[0]])
+        y += left.shape[0]+16
+    draw.text((12, y), 'Fixed DN 0–255 | no fusion, sharpening or automatic contrast', font=font, fill='#d4d4d4')
+    return canvas, boxes
+
+
 def export(features, output, overview_x=None):
     features, output = Path(features).resolve(), Path(output).resolve()
     report, record = read_json(features/'report.json'), read_json(features/'provenance.json')
@@ -68,26 +95,10 @@ def export(features, output, overview_x=None):
             images=[p[first:first+192] for p in pair], source_files=names,
             source_box=[0, first, pair[0].shape[1], first+192]))
         crops.append(crop)
-    width = 1048
-    height = 58+sum(40+p['images'][0].shape[0]+16 for p in panels)+32
-    canvas = Image.new('RGB', (width,height), '#202124')
-    draw = ImageDraw.Draw(canvas)
-    try:
-        font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',18)
-    except OSError:
-        font = ImageFont.load_default()
-    draw.text((12,14),'RAW HELIX',font=font,fill='white')
-    draw.text((548,14),'CALIBRATED + OPTIMIZED',font=font,fill='white')
-    positions, y = [], 58
-    for panel in panels:
-        draw.text((12,y),panel['label'],font=font,fill='#d4d4d4');y+=40
-        for column,p in enumerate(panel['images']):
-            x = column*536+(512-p.shape[1])//2
-            canvas.paste(Image.fromarray(p),(x,y))
-            positions.append(dict(source_file=panel['source_files'][column],
-                source_box=panel['source_box'],destination_box=[x,y,x+p.shape[1],y+p.shape[0]]))
-        y+=panel['images'][0].shape[0]+16
-    draw.text((12,y),'Fixed DN 0–255 | no fusion, sharpening or automatic contrast',font=font,fill='#d4d4d4')
+    canvas, boxes = comparison_canvas(panels)
+    positions = [dict(source_file=name, source_box=panel['source_box'], destination_box=box)
+                 for (panel, name), box in zip(
+                     ((panel, name) for panel in panels for name in panel['source_files']), boxes)]
     output.mkdir(parents=True, exist_ok=False)
     image_path=output/'reconstruction_comparison.png';canvas.save(image_path)
     stored=np.array(Image.open(image_path).convert('RGB'))
@@ -105,7 +116,7 @@ def export(features, output, overview_x=None):
     files=sorted(output.iterdir())
     (output/'provenance.json').write_text(json.dumps(stage_record('readme_summary',
         list(dict.fromkeys(inputs+[Path(__file__).resolve()])),files,dict(overview_stride=stride,detail_pixel_scale=1)),indent=2)+'\n')
-    print(json.dumps(dict(size=[width,height],candidate_ids=[c['id'] for c in crops],source_pixels_identical=True)))
+    print(json.dumps(dict(size=list(canvas.size),candidate_ids=[c['id'] for c in crops],source_pixels_identical=True)))
 
 
 if __name__=='__main__':

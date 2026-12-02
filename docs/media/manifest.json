@@ -1266,24 +1266,107 @@
         "stride": 112
       },
       {
-        "file": "s_curve_40m_mosaic_detail.png",
-        "bytes": 268312,
-        "width": 1200,
-        "height": 420,
-        "sha256": "e267b58352bdb9cb709d2a3f4cefbc09ae60a7859ad82f6bddae91278d630108",
-        "source": "local_data/stage_b/s_curve_holdout_73164283/offline/mosaic/optimized/mosaic_u16.npy",
-        "source_sha256": "0568f34e3ec9e8218882f9289d3759654cffdf442a042617ca9c9df466dfd8cf",
-        "export": "native crop, fixed DN display, 1 output pixel per image pixel",
-        "row_slice": [
-          31182,
-          31602
+        "file": "s_curve_40m_comparison.png",
+        "bytes": 916142,
+        "width": 1048,
+        "height": 1092,
+        "sha256": "44e3b837b71fad17ce8686ef9456175c35c3bfe0d0d5e2c44e0eb4f5926f00d3",
+        "source_mosaic_sha256": "0568f34e3ec9e8218882f9289d3759654cffdf442a042617ca9c9df466dfd8cf",
+        "report": "local_data/stage_b/s_curve_holdout_73164283/readme_comparison_01/report.json",
+        "report_sha256": "5e637a82e57ec8bce7b3265e802618730e94292a1b23be3c78c7390cf89ece57",
+        "overview_x_m": [
+          8,
+          11
         ],
-        "column_slice": [
-          47403,
-          48603
+        "overview_theta_deg": [
+          -30,
+          30
         ],
-        "dx_m": 0.0002,
-        "dq_m": 0.00019999953231409427
+        "overview_stride": 32,
+        "detail": [
+          {
+            "label": "Ring joint",
+            "centre_xq_m": [
+              9.600900000000001,
+              0.47509888901213115
+            ],
+            "band": 16,
+            "anchor_sequence": 980129,
+            "original_column": 3374.555696445517,
+            "raw_centre_xq_m": [
+              9.592658211295705,
+              0.4758638666810455
+            ],
+            "column_slice": [
+              47748,
+              48260
+            ],
+            "row_slice": [
+              31077,
+              31269
+            ]
+          },
+          {
+            "label": "Crack",
+            "centre_xq_m": [
+              9.6739,
+              0.5300987603985066
+            ],
+            "band": 17,
+            "anchor_sequence": 1039642,
+            "original_column": 870.6787121575678,
+            "raw_centre_xq_m": [
+              9.673456699731931,
+              0.5272277545576607
+            ],
+            "column_slice": [
+              48113,
+              48625
+            ],
+            "row_slice": [
+              31352,
+              31544
+            ]
+          }
+        ],
+        "panel_boxes": [
+          [
+            21,
+            98,
+            490,
+            548
+          ],
+          [
+            557,
+            98,
+            1026,
+            548
+          ],
+          [
+            0,
+            604,
+            512,
+            796
+          ],
+          [
+            536,
+            604,
+            1048,
+            796
+          ],
+          [
+            0,
+            852,
+            512,
+            1044
+          ],
+          [
+            536,
+            852,
+            1048,
+            1044
+          ]
+        ]
       }
     ]
   }
