@@ -66,8 +66,7 @@ SSB_RAY_FUNCTION inline bool Ray(double axis, double theta, double tangent, cons
   double py = oy + length * vy, pz = oz + length * vz;
   TubeHit hit{};
   if constexpr (Curved) {
-    if (!IntersectTube(tube, camera, station, surface_radius, support_x, oy, oz, vx, vy, vz, length, hit))
-      return false;
+    if (!IntersectTube(tube, camera, station, surface_radius, support_x, oy, oz, vx, vy, vz, length, hit)) return false;
     length = hit.length;
     py = hit.left;
     pz = hit.z;

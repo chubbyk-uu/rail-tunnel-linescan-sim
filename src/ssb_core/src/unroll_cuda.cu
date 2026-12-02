@@ -142,7 +142,12 @@ __device__ float corrected(uint8_t raw, int column, const Flat& flat, bool* ok) 
   return (static_cast<float>(raw)-flat.offset[column])*flat.gain[column];
 }
 
-struct Sample { float value; double column; bool valid; bool near_boundary; };
+struct Sample {
+  float value;
+  double column;
+  bool valid;
+  bool near_boundary;
+};
 template <bool check_boundary = false>
 __device__ Sample along_offset(int row, double delta, const uint8_t* pixels, const double* native, const double* output,
                                const uint8_t* geometry, const Flat& flat, int width) {
@@ -161,10 +166,10 @@ __device__ Sample along_offset(int row, double delta, const uint8_t* pixels, con
       geometry[c0] && geometry[c1] && ok_a && ok_b;
   // The inverse guess can round to the other side of a column boundary.
   // Recover the reference bracket before deciding support in that case.
-  const bool near_boundary = check_boundary &&
-      (fabs(delta - native[left]) < 1e-8 || fabs(delta - native[right]) < 1e-8 ||
-       fabs(delta - output[c0]) < 1e-8 || fabs(delta - output[c1]) < 1e-8);
-  return {a*(1.f-weight)+b*weight, column, valid, near_boundary};
+  const bool near_boundary =
+      check_boundary && (fabs(delta - native[left]) < 1e-8 || fabs(delta - native[right]) < 1e-8 ||
+                         fabs(delta - output[c0]) < 1e-8 || fabs(delta - output[c1]) < 1e-8);
+  return {a * (1.f - weight) + b * weight, column, valid, near_boundary};
 }
 
 __device__ Sample along(int row, double x, const uint8_t* pixels, const double* axes, const double* native,

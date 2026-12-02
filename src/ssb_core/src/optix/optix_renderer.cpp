@@ -63,8 +63,8 @@ std::vector<uint2> CrackFirstCells(const StageBAssets& assets) {
     size_t cells;
   };
   const unsigned width = assets.crack_nx, height = assets.crack_nq;
-  if (!std::isfinite(assets.crack_x0) || !std::isfinite(assets.crack_q0) ||
-      !std::isfinite(assets.crack_cell)) return {};
+  if (!std::isfinite(assets.crack_x0) || !std::isfinite(assets.crack_q0) || !std::isfinite(assets.crack_cell))
+    return {};
   const size_t bytes = assets.segments.size() * (sizeof(CrackSegment) + sizeof(uint2)) +
                        (assets.offsets.size() + assets.indices.size()) * sizeof(unsigned) +
                        assets.crack_depths.size() * sizeof(float);
@@ -97,7 +97,8 @@ std::vector<uint2> CrackFirstCells(const StageBAssets& assets) {
     if (cell(std::min(segment.x0, segment.x1) - reach, assets.crack_x0, width) < box.lo.x ||
         cell(std::max(segment.x0, segment.x1) + reach, assets.crack_x0, width) > box.hi.x ||
         cell(std::min(segment.q0, segment.q1) - reach, assets.crack_q0, height) < box.lo.y ||
-        cell(std::max(segment.q0, segment.q1) + reach, assets.crack_q0, height) > box.hi.y) return {};
+        cell(std::max(segment.q0, segment.q1) + reach, assets.crack_q0, height) > box.hi.y)
+      return {};
     first.push_back(box.lo);
   }
   return first;
@@ -331,7 +332,9 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
     s.params.crack_area_samples=a.crack_area_samples;s.params.crack_area_rooks=a.crack_area_rooks;
     s.params.convex_panel_visibility=a.convex_panel_visibility;
     s.params.texture_footprint_samples=a.texture_footprint_samples;s.params.texture_prefilter=a.texture_prefilter;
-    s.params.tile_core=a.core;s.params.tile_gutter=a.gutter;s.params.tile_side=a.side;
+    s.params.tile_core = a.core;
+    s.params.tile_gutter = a.gutter;
+    s.params.tile_side = a.side;
   }
 
   std::ifstream in(ptx, std::ios::binary);
@@ -395,7 +398,9 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
   SSB_BOUND(calibration_target);SSB_BOUND(stage_b);SSB_BOUND(row_stride);SSB_BOUND(area_samples);SSB_BOUND(time_samples);SSB_BOUND(light_samples);
   SSB_BOUND(light_enabled);SSB_BOUND(shadows);SSB_BOUND(adaptive_area);SSB_BOUND(area_rooks);SSB_BOUND(crack_area_samples);SSB_BOUND(crack_area_rooks);SSB_BOUND(convex_panel_visibility);SSB_BOUND(integrated_cracks);
   SSB_BOUND(texture_footprint_samples);SSB_BOUND(texture_prefilter);
-  SSB_BOUND(tile_core);SSB_BOUND(tile_gutter);SSB_BOUND(tile_side);
+  SSB_BOUND(tile_core);
+  SSB_BOUND(tile_gutter);
+  SSB_BOUND(tile_side);
   SSB_BOUND(tight_crack_lookup);
   bound.push_back({offsetof(LaunchParams, curve) + offsetof(CurveFrames, count), sizeof(s.params.curve.count),
                    &s.params.curve.count, "curve count"});
@@ -476,15 +481,21 @@ OptixRenderer::OptixRenderer(const Config& config, const std::filesystem::path& 
   if(s.assets) {
     const auto& a=*s.assets;
     s.tile_table.resize(a.nx*a.nq,nullptr);s.tile_slots.resize(a.cache_slots);
-    s.params.tiles=s.Alloc<const SurfaceTexel*>(s.tile_table.size(),s.tile_table.data());
+    s.params.tiles = s.Alloc<const SurfaceTexel*>(s.tile_table.size(), s.tile_table.data());
     s.params.tiles_x=a.nx;s.params.tiles_q=a.nq;s.params.pixels_x=a.pixel_x;s.params.pixels_q=a.pixel_q;
-    s.params.tex_x0=a.x0;s.params.tex_q0=a.q0;s.params.tex_inverse_dx=1./a.dx;s.params.tex_inverse_dq=1./a.dq;s.params.tex_period=a.period;
+    s.params.tex_x0 = a.x0;
+    s.params.tex_q0 = a.q0;
+    s.params.tex_inverse_dx = 1. / a.dx;
+    s.params.tex_inverse_dq = 1. / a.dq;
+    s.params.tex_period = a.period;
     s.params.cracks=s.Alloc<CrackSegment>(std::max<size_t>(1,a.segments.size()),a.segments.empty()?nullptr:a.segments.data());
     s.params.crack_offsets=s.Alloc<unsigned>(a.offsets.size(),a.offsets.data());
     s.params.crack_indices=s.Alloc<unsigned>(std::max<size_t>(1,a.indices.size()),a.indices.empty()?nullptr:a.indices.data());
     if (s.params.tight_crack_lookup)
       s.params.crack_first_cell = s.Alloc<uint2>(crack_first_cells.size(), crack_first_cells.data());
-    s.params.crack_x0=a.crack_x0;s.params.crack_q0=a.crack_q0;s.params.crack_inverse_cell=1./a.crack_cell;
+    s.params.crack_x0 = a.crack_x0;
+    s.params.crack_q0 = a.crack_q0;
+    s.params.crack_inverse_cell = 1. / a.crack_cell;
     s.params.crack_nx=a.crack_nx;s.params.crack_nq=a.crack_nq;
     s.params.crack_interior=a.crack_interior;s.params.crack_interior_variation=a.crack_interior_variation;
     s.params.crack_edge_band=a.crack_edge_band;s.params.crack_edge_darkening=a.crack_edge_darkening;

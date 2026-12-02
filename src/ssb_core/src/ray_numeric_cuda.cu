@@ -131,11 +131,10 @@ __global__ void JacobianKernel(int64_t count, int fields, double radius, double 
                                const int64_t* scale_positions, const double* scale_derivative, const double* current,
                                const double* pitch, double* output, int* error, ssb::numeric::TubeAlignment tube) {
   const int64_t row=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-  if (row < count &&
-      !ssb::numeric::JacobianRow<Curved>(row, fields, radius, height, sources.axes, sources.phases, sources.tangents,
-                                         sources.weights, sources.corrections, starts, blocks, block_count,
-                                         scale_positions, scale_derivative, current, pitch, output, tube,
-                                         sources.headings))
+  if (row < count && !ssb::numeric::JacobianRow<Curved>(row, fields, radius, height, sources.axes, sources.phases,
+                                                        sources.tangents, sources.weights, sources.corrections, starts,
+                                                        blocks, block_count, scale_positions, scale_derivative, current,
+                                                        pitch, output, tube, sources.headings))
     atomicExch(error, 1);
 }
 }
@@ -253,8 +252,7 @@ int ssb_ray_cuda_bind_heading(void* handle, const double* a, const double* b) {
     if (!c.tube.size || c.parameters_valid || c.sources.headings[0])
       throw std::runtime_error("encoder heading requires a freshly bound CUDA alignment");
     for (int64_t i = 0; i < 4 * c.count; ++i)
-      if (!std::isfinite(a[i]) || !std::isfinite(b[i]))
-        throw std::runtime_error("invalid public CUDA encoder heading");
+      if (!std::isfinite(a[i]) || !std::isfinite(b[i])) throw std::runtime_error("invalid public CUDA encoder heading");
     c.sources.headings[0] = c.Upload(a, 4 * c.count);
     c.sources.headings[1] = c.Upload(b, 4 * c.count);
     return 0;

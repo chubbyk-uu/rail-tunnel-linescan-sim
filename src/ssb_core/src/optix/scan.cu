@@ -106,7 +106,7 @@ __device__ float4 Texel(const ssb::SurfaceTexel& t) {return make_float4(t.albedo
 __device__ float4 Mix(float4 a,float4 b,float w) {return make_float4(a.x+(b.x-a.x)*w,a.y+(b.y-a.y)*w,a.z+(b.z-a.z)*w,a.w+(b.w-a.w)*w);}
 __device__ bool Surface(double x,double q,float4* result,unsigned* guard=nullptr) {
   q=WrapQ(q);
-  double xp=(x-params.tex_x0)*params.tex_inverse_dx,qp=(q-params.tex_q0)*params.tex_inverse_dq;
+  double xp = (x - params.tex_x0) * params.tex_inverse_dx, qp = (q - params.tex_q0) * params.tex_inverse_dq;
   int ix=min(int(params.tiles_x)-1,max(0,int(floor(xp))/int(params.tile_core)));
   int iq=min(int(params.tiles_q)-1,max(0,int(floor(qp))/int(params.tile_core)));
   const auto* tile=params.tiles[iq*params.tiles_x+ix];if(!tile) return false;
@@ -131,7 +131,8 @@ __device__ float SegmentDepth(unsigned index,float t) {
 // Point sample: (opening 0/1, edge band 0/1, depth/width ratio or -1).
 __device__ float3 CrackPoint(double x,double q) {
   q=WrapQ(q);
-  int ix=int(floor((x-params.crack_x0)*params.crack_inverse_cell)),iq=int(floor((q-params.crack_q0)*params.crack_inverse_cell));
+  int ix = int(floor((x - params.crack_x0) * params.crack_inverse_cell)),
+      iq = int(floor((q - params.crack_q0) * params.crack_inverse_cell));
   if(ix<0||iq<0||ix>=int(params.crack_nx)||iq>=int(params.crack_nq)) return make_float3(0.f,0.f,-1.f);
   float core=0,edge=0,aspect=-1;
   const int old_x = max(0, ix - 1), old_q = max(0, iq - 1);
@@ -155,7 +156,7 @@ __device__ float3 CrackPoint(double x,double q) {
       const unsigned index=params.crack_indices[k];auto s=params.cracks[index];
       float dx=s.x1-s.x0,dq=s.q1-s.q0,px=float(x-s.x0),pq=float(q-s.q0);
       float t=fminf(1.f,fmaxf(0.f,(px*dx+pq*dq)/(dx*dx+dq*dq)));
-      float radius=s.r0+(s.r1-s.r0)*t,d2=(px-t*dx)*(px-t*dx)+(pq-t*dq)*(pq-t*dq);
+      float radius = s.r0 + (s.r1 - s.r0) * t, d2 = (px - t * dx) * (px - t * dx) + (pq - t * dq) * (pq - t * dq);
       const bool inside=d2<=radius*radius,band=!inside&&d2<=(radius+EdgeBand(radius))*(radius+EdgeBand(radius));
       if (!params.tight_crack_lookup || !params.crack_depths) {
         if (inside) {
@@ -163,8 +164,7 @@ __device__ float3 CrackPoint(double x,double q) {
           return make_float3(1.f, 0.f, aspect);
         }
         if (band) {
-          if (params.crack_depths && aspect < 0.f)
-            aspect = SegmentDepth(index, t) / fmaxf(2.f * radius, 1e-6f);
+          if (params.crack_depths && aspect < 0.f) aspect = SegmentDepth(index, t) / fmaxf(2.f * radius, 1e-6f);
           edge = 1.f;
         }
       } else if (inside || (band && core == 0.f)) {
@@ -177,7 +177,10 @@ __device__ float3 CrackPoint(double x,double q) {
           aspect = SegmentDepth(index, t) / fmaxf(2.f * radius, 1e-6f);
           best = priority;
         }
-        if (inside) core = 1.f; else edge = 1.f;
+        if (inside)
+          core = 1.f;
+        else
+          edge = 1.f;
       }
     }
   }
@@ -472,10 +475,10 @@ __device__ float3 IntegratedCrack(double x,double q,double2 a,double2 b,double2 
   const float band=params.crack_edge_band;
   double hx=.5*(fabs(a.x)+fabs(b.x)+fabs(motion.x))+band;
   double hq=.5*(fabs(a.y)+fabs(b.y)+fabs(motion.y))+band;
-  int lo_x=max(0,int(floor((x-hx-params.crack_x0)*params.crack_inverse_cell)));
-  int hi_x=min(int(params.crack_nx)-1,int(floor((x+hx-params.crack_x0)*params.crack_inverse_cell)));
-  int lo_q=max(0,int(floor((q-hq-params.crack_q0)*params.crack_inverse_cell)));
-  int hi_q=min(int(params.crack_nq)-1,int(floor((q+hq-params.crack_q0)*params.crack_inverse_cell)));
+  int lo_x = max(0, int(floor((x - hx - params.crack_x0) * params.crack_inverse_cell)));
+  int hi_x = min(int(params.crack_nx) - 1, int(floor((x + hx - params.crack_x0) * params.crack_inverse_cell)));
+  int lo_q = max(0, int(floor((q - hq - params.crack_q0) * params.crack_inverse_cell)));
+  int hi_q = min(int(params.crack_nq) - 1, int(floor((q + hq - params.crack_q0) * params.crack_inverse_cell)));
   float core=0,outer=0,aspect=-1;
   unsigned candidate=~0u;
   const float ax=a.x,ay=a.y,bx=b.x,by=b.y,mx=motion.x,my=motion.y;

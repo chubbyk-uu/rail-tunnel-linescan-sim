@@ -1,3 +1,9 @@
+#include <gz/msgs/image.pb.h>
+#include <gz/msgs/stringmsg.pb.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <gz/common/Console.hh>
 #include <gz/gui/Application.hh>
 #include <gz/gui/GuiEvents.hh>
@@ -8,13 +14,9 @@
 #include <gz/rendering/Image.hh>
 #include <gz/rendering/Scene.hh>
 #include <gz/transport/Node.hh>
-#include <gz/msgs/image.pb.h>
-#include <gz/msgs/stringmsg.pb.h>
-#include <algorithm>
-#include <chrono>
-#include <cstdlib>
 #include <sstream>
 #include <thread>
+
 #include "shadow_settings.hpp"
 
 namespace ssb {

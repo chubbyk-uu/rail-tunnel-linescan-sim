@@ -16,7 +16,7 @@ struct DeviceRow {
   float scan[3];
   unsigned body_pose;
   double optical_q;  // Per-exposure-frame beam centre, shared by all pixel samples.
-  double curve_station;  // Projected camera station, seed for nearby wall rays.
+  double curve_station;         // Projected camera station, seed for nearby wall rays.
   ssb::CurveFrame curve_frame;  // Shared first Newton frame for the exposure's rays.
 };
 

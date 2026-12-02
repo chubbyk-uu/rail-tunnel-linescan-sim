@@ -622,8 +622,7 @@ TEST_F(SurfaceFixture, CurvedIntegratedPixelsTrackFullRaysAtAnAuthoredCrack) {
   // Both cores cover the same pixel, but the second segment extends into an
   // earlier column of the original 3x3 search. Its depth must still win when
   // the narrow search reads only the central column.
-  const std::vector<CrackSegment> overlapping{
-      {8.0006, .5, 8.5, .5, .0002, .0002}, {7., .5, 8.5, .5, .0002, .0002}};
+  const std::vector<CrackSegment> overlapping{{8.0006, .5, 8.5, .5, .0002, .0002}, {7., .5, 8.5, .5, .0002, .0002}};
   Binary("segments.bin", overlapping);
   Binary("depths.bin", std::vector<float>{.0001f, .0001f, .0008f, .0008f});
   scene["crack_optics"] = {{"model", "cavity_v2"}, {"edge_band_m", .00025}, {"edge_darkening", .15}};
@@ -637,8 +636,8 @@ TEST_F(SurfaceFixture, CurvedIntegratedPixelsTrackFullRaysAtAnAuthoredCrack) {
         const double x0 = c.tunnel_x_min_m + x * .5, q0 = -pi * c.tunnel_radius_m + q * .5;
         for (unsigned i = 0; i < overlapping.size(); ++i) {
           const auto& segment = overlapping[i];
-          if (segment.x0 - .00022 <= x0 + .5 && segment.x1 + .00022 >= x0 &&
-              .5 - .00022 <= q0 + .5 && .5 + .00022 >= q0) {
+          if (segment.x0 - .00022 <= x0 + .5 && segment.x1 + .00022 >= x0 && .5 - .00022 <= q0 + .5 &&
+              .5 + .00022 >= q0) {
             indices.push_back(i);
             if (duplicate) indices.push_back(i);  // Same coverage, ineligible for the narrow path.
           }
