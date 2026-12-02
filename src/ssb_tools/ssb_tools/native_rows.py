@@ -27,7 +27,7 @@ def flat_parameters(flat, width):
 def correct(raw, offset, gain, valid):
     """The single flat-field formula shared by the CPU path, the CUDA kernel and tests."""
     values = (raw.astype(np.float32)-offset)*gain
-    values[~(valid[None, :] & (raw != 255))] = np.nan
+    values[~(valid & (raw != 255))] = np.nan
     return values
 
 
@@ -150,6 +150,16 @@ class NativeRows:
         values = [rows[inverse, c] for c in columns]
         return values[0] if len(values) == 1 else values
 
+    def gather_strip(self, ids, columns):
+        """Flat-correct a narrow image strip without decoding the rest of each row."""
+        raw = np.empty(columns.shape, np.uint8)
+        blocks = self.block_of[ids]
+        for index in np.unique(blocks):
+            selected = np.flatnonzero(blocks == index)
+            local = self.local[ids[selected], None]
+            raw[selected] = self._block(int(index))[local, columns[selected]]
+        return correct(raw, self.offset[columns], self.gain[columns], self.valid[columns])
+
     def release(self):
         for array in self.maps.values():
             mapping = getattr(array, '_mmap', None)
@@ -172,6 +182,10 @@ class MemoryRows(NativeRows):
 
     def raw(self, ids):
         return self.raw_rows[np.asarray(ids, np.int64)]
+
+    def gather_strip(self, ids, columns):
+        raw = self.raw_rows[ids[:, None], columns]
+        return correct(raw, self.offset[columns], self.gain[columns], self.valid[columns])
 
     def raw_range(self, first, last):
         if not 0 <= first <= last <= self.shape[0]:

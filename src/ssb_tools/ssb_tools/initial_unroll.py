@@ -7,6 +7,7 @@ Native rows are read from the capture's uint8 raw blocks and flat-corrected on d
 is written only on request (`--mosaic roi|full`), as uint16 DN/64.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import math
 import mmap
@@ -330,7 +331,7 @@ def accumulate_run_histogram(histogram, runs):
 
 
 def rasterize(sampler, grid, output, angular_tile_rows=32, accelerator=None, mosaic=None,
-              tile_columns=8192, band_pixels=1 << 24, preview_stride=None):
+              tile_columns=8192, band_pixels=1 << 24, preview_stride=None, source_seams=False):
     """Two-dimensional tiles; only overlapping bands are visited, so work is linear in length.
 
     Writes exact coverage runs (coverage_runs.bin) and, when `mosaic` = (c0, c1) column
@@ -351,16 +352,26 @@ def rasterize(sampler, grid, output, angular_tile_rows=32, accelerator=None, mos
         stored = (np.lib.format.open_memmap(output/'mosaic_u16.npy', 'w+', np.uint16, shape=(nq, c1-c0)),
                   np.lib.format.open_memmap(output/'mosaic_count.npy', 'w+', np.uint8, shape=(nq, c1-c0)))
     histogram = {}; runs_written = 0; clipped = dict(below_zero=0, above_range=0)
-    with (output/'coverage_runs.bin').open('wb') as runs_file:
+    seam_recorder = None
+    with ExitStack() as files:
+        runs_file = files.enter_context((output/'coverage_runs.bin').open('wb'))
+        if source_seams:
+            from .mosaic_source_seams import SourceSeams
+            seam_recorder = SourceSeams(files.enter_context((output/'source_seams.bin').open('wb')))
         for q0 in range(0, nq, row_band):
             q1 = min(nq, q0+row_band)
             counts = np.zeros((q1-q0, nx), np.uint16)
+            sources = np.empty(counts.shape, np.int16) if seam_recorder else None
             for a in range(q0, q1, tile_rows):
                 b = min(q1, a+tile_rows)
                 for c in range(0, nx, tile_cols):
                     d = min(nx, c+tile_cols)
-                    values, number, _ = render_tile(sampler, angles_all[a:b], xs_all[c:d], accelerator)
+                    values, number, selected = render_tile(sampler, angles_all[a:b], xs_all[c:d], accelerator)
                     counts[a-q0:b-q0, c:d] = number
+                    if sources is not None:
+                        if selected is None:
+                            raise ValueError('source seam audit requires selected exposure bands')
+                        sources[a-q0:b-q0, c:d] = selected
                     if stored is not None:
                         lo, hi = max(c, mosaic[0]), min(d, mosaic[1])
                         if lo < hi:
@@ -378,6 +389,8 @@ def rasterize(sampler, grid, output, angular_tile_rows=32, accelerator=None, mos
                             stored[0][a:b, lo-mosaic[0]:hi-mosaic[0]] = part
                             stored[1][a:b, lo-mosaic[0]:hi-mosaic[0]] = np.minimum(number[:, lo-c:hi-c], 255)
             runs = coverage_runs(counts, q0); runs.tofile(runs_file); runs_written += len(runs)
+            if seam_recorder:
+                seam_recorder.write(sources, counts, q0)
             accumulate_run_histogram(histogram, runs)
             column_min = np.minimum.reduceat(counts, np.arange(0, nx, stride), axis=1)
             np.minimum.at(cover_min, np.arange(q0, q1)//stride, column_min)
@@ -396,6 +409,8 @@ def rasterize(sampler, grid, output, angular_tile_rows=32, accelerator=None, mos
                       tiles=dict(angular_rows=tile_rows, columns=tile_cols, row_band=row_band))
     if stored is not None:
         statistics['mosaic_clipped_samples'] = clipped
+    if seam_recorder:
+        statistics['source_seams'] = seam_recorder.describe()
     return statistics, cover_min
 
 

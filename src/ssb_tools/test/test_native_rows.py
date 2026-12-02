@@ -31,6 +31,18 @@ def test_verification_does_not_hold_open_raw_mappings(tmp_path):
     np.testing.assert_array_equal(native.rows(np.arange(8)), pixels.astype(np.float32))
 
 
+def test_gather_strip_matches_dense_correction(tmp_path):
+    blocks, _, flat = raw_fixture(tmp_path, count=128)
+    flat.update(offset=[2., 3.], gain=[.5, 1.5])
+    native = NativeRows(tmp_path, blocks, np.arange(128), 2, flat, max_open_blocks=2)
+    ids = np.array([127, 60, 0, 60])
+    cols = np.array([[1, 0], [1, 1], [0, 1], [0, 0]])
+    expected = native.gather(ids, cols)
+    actual = native.gather_strip(ids, cols)
+    native.close()
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_mapping_cache_evicts_the_least_recent_block_without_rehashing(tmp_path, monkeypatch):
     import ssb_tools.native_rows as module
     blocks, pixels, flat = raw_fixture(tmp_path, count=4)

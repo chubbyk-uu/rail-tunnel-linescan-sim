@@ -22,7 +22,9 @@ def load(directory, trajectory_provenance, expected_inputs=None):
 
     checked(report_path)
     report = read_json(report_path)
-    if (report.get('schema') != 'ssb.curved_relief_estimate.v1' or
+    layer_counts = {'ssb.curved_relief_estimate.v1': 4, 'ssb.curved_relief_estimate.v2': 5}
+    layer_count = layer_counts.get(report.get('schema'))
+    if (layer_count is None or
             report.get('trajectory_sha256') != sha256_file(trajectory_provenance)):
         raise ValueError('curved relief belongs to a different verified trajectory')
     worker_audits = report.get('worker_audits', [])
@@ -30,9 +32,10 @@ def load(directory, trajectory_provenance, expected_inputs=None):
         raise ValueError('missing curved relief worker audit')
     public_audit.verified_states(report.get('audit', {}), worker_audits)
     passes = report.get('passes', [])
-    names = [f'relief_{i:02d}.npz' for i in range(1, 5)]
+    names = [f'relief_{i:02d}.npz' for i in range(1, layer_count+1)]
     if [item.get('output') for item in passes] != names:
-        raise ValueError('curved relief requires four ordered stereo layers')
+        count_name = {4: 'four', 5: 'five'}[layer_count]
+        raise ValueError(f'curved relief requires {count_name} ordered stereo layers')
     paths = [confined_file(directory, name) for name in names]
     layers = []
     for path, item in zip(paths, passes):

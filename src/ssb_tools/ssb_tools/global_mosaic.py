@@ -58,7 +58,7 @@ def write_preview(output, cover_min, stride):
 
 
 def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=True,
-        angular_tile_rows=32, tile_columns=8192, fusion=None, *, curved_relief=None):
+        angular_tile_rows=32, tile_columns=8192, fusion=None, *, curved_relief=None, source_seams=False):
     started = time.monotonic()
     output = Path(output).resolve()
     input_roots = (unroll, trajectory) if curved_relief is None else (unroll, trajectory, curved_relief)
@@ -74,6 +74,8 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
     segments = None
     try:
         segmented = (Path(trajectory)/'segments.json').is_file()
+        if source_seams and (not segmented or backend != 'cuda' or comparison):
+            raise ValueError('source seam recording requires segmented CUDA optimized-only output')
         grid = upstream['grid']
         if curved_relief is not None and not segmented:
             raise ValueError('curved relief requires a segmented trajectory')
@@ -127,7 +129,8 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
             phase = time.monotonic()
             folder = output/name; folder.mkdir()
             stats, cover = rasterize(sampler, grid, folder, angular_tile_rows, engine,
-                                     (0, nx), tile_columns, band_pixels=band_pixels, preview_stride=stride)
+                                     (0, nx), tile_columns, band_pixels=band_pixels, preview_stride=stride,
+                                     source_seams=source_seams)
             write_preview(folder, cover, stride)
             products[name] = dict(coverage=stats, wall_s=time.monotonic()-phase,
                                   backend=engine.describe() if engine else dict(name='cpu', geometry_precision='float64'))
@@ -197,12 +200,15 @@ def main():
     p.add_argument('--output', required=True); p.add_argument('--raw')
     p.add_argument('--backend', choices=('cuda', 'cpu'), default='cuda')
     p.add_argument('--optimized-only', action='store_true')
-    p.add_argument('--curved-relief', help='audited four-layer curved stereo estimate directory')
+    p.add_argument('--curved-relief', help='audited curved stereo estimate directory')
+    p.add_argument('--source-seams', action='store_true',
+                   help='record actual source switches for segmented CUDA output')
     p.add_argument('--angular-tile-rows', type=int, default=32)
     p.add_argument('--tile-columns', type=int, default=8192)
     args = p.parse_args()
     report = run(args.unroll, args.trajectory, args.output, args.raw, args.backend,
-                 not args.optimized_only, args.angular_tile_rows, args.tile_columns, curved_relief=args.curved_relief)
+                 not args.optimized_only, args.angular_tile_rows, args.tile_columns, curved_relief=args.curved_relief,
+                 source_seams=args.source_seams)
     print(json.dumps({k: report[k] for k in ('status', 'products', 'performance')}))
     raise SystemExit(0 if report['coverage_gate']['status'] == 'pass' else 1)
 

@@ -84,13 +84,21 @@ python3 -m ssb_tools.validate_global_mosaic --unroll "$out/d1" --trajectory "$ou
 这套入口仍使用单次 D2 窗口规划。当前验证覆盖 4 m 实采数据和一个计算段界，结果与局限见 [路线图](ROADMAP.md#反弯过渡区的分段联合验证)。
 
 分段成图可显式传入 `global_mosaic --curved-relief DEPTH_DIR`。使用
-`curved_relief_estimate --reconstruction ROOT --auto-plan --output DEPTH_DIR`，按初始、双圈重叠、适应窗口、窄缺口的
-顺序生成计划和深度。复现已有计划时，也可按同一顺序传入四个 `--plan`。默认最多用六个 CPU 进程估深，GPU 负责原图
-采样，`--workers 1` 保留串行入口。成图核对估深报告、分段轨迹身份及四份深度数组的哈希。
+`curved_relief_estimate --reconstruction ROOT --auto-plan --output DEPTH_DIR`，按初始、双圈重叠、适应窗口、窄缺口、
+纵向缝的顺序生成计划和深度。纵向缝用两圈原图共同检出的暗带安排窗口，由沿缝的轴向纹理测量视差。复现已有计划时，
+按原顺序传入各个 `--plan`。默认最多用六个 CPU 进程估深，GPU 负责原图采样，`--workers 1` 保留串行入口。
+成图核对估深报告、分段轨迹身份和各深度数组的哈希。
 深度按顺序取首个正观测，无观测处维持名义截面。`validate_global_mosaic` 从成图溯源核对同一批深度，
 并在原有覆盖和段界检查之外增加有深度位置的 CPU 反采样。几何接缝误差仍由独立光学评价测量。
 大幅分段 CUDA 成图在有界显存中复用原图曝光和射线窗口，内核仍只使用原先选定的曝光行。超出单个窗口容量时，
 沿用有界的直接上传。40 m 实测配置使用 `--angular-tile-rows 128` 和 `--optimized-only`。
+适应窗口和窄缺口估深会读取额外的纵向匹配上下文，保存的深度仍限定在计划窗口与有效双圈观测内。
+分段 CUDA 成图可用 `--source-seams` 记录实际换圈。报告按两个相邻像素各自有几圈观测汇总全图换圈边，
+同时保存固定网格抽取的换圈位置及其两侧圈号。用 `tools/integration/curve_source_seam_check.py` 抽查时，
+传入 `--session`、`--unroll`、`--trajectory`、`--mosaic` 和新建的 `--output` 路径。原图有搬移时加
+`--raw`。脚本分别检查相邻两个像素上的实际来源圈，报告缺测端点与独立光学误差。传入 `--matches` 时，
+按拟合用的匹配窗口分组，检查两组各自的 P95 和缺测。正式留出验证须在采集前冻结采集、重建和评价设置。
+在 WSL 上从 `tools/with_optix_runtime.sh` 启动。
 
 ### 直道 D1 产物
 

@@ -9,20 +9,21 @@ from ssb_tools.session import sha256_file
 from ssb_tools.surface_relief import SurfaceRelief
 
 
-def test_depth_product_checks_trajectory_order_and_file_hashes(tmp_path):
+@pytest.mark.parametrize(('layer_count', 'schema'), [(4, 'v1'), (5, 'v2')])
+def test_depth_product_checks_trajectory_order_and_file_hashes(tmp_path, layer_count, schema):
     trajectory = tmp_path/'trajectory.json'
     trajectory.write_text('{}')
     directory = tmp_path/'depth'
     directory.mkdir()
     report_path = directory/'report.json'
     passes = []
-    for i in range(1, 5):
+    for i in range(1, layer_count+1):
         path = directory/f'relief_{i:02d}.npz'
         patch = dict(grid=[0., 0., .001, .001], depth=np.full((2, 2), i*.001, np.float32))
         SurfaceRelief([patch]).save(path)
         passes.append(dict(output=path.name, sha256=sha256_file(path), patches=1))
     audit = dict(policy=public_audit.POLICY, installed=True, data_reads=1, blocked_reads=0)
-    report = dict(schema='ssb.curved_relief_estimate.v1', trajectory_sha256=sha256_file(trajectory),
+    report = dict(schema='ssb.curved_relief_estimate.'+schema, trajectory_sha256=sha256_file(trajectory),
                   audit=audit, passes=passes)
     report_path.write_text(json.dumps(report))
     depths, paths = load(directory, trajectory)
@@ -34,7 +35,7 @@ def test_depth_product_checks_trajectory_order_and_file_hashes(tmp_path):
     report_path.write_text(json.dumps(report))
     with pytest.raises(ValueError, match='report.json'):
         load(directory, trajectory, expected_inputs=expected)
-    with pytest.raises(ValueError, match='four ordered stereo layers'):
+    with pytest.raises(ValueError, match='ordered stereo layers'):
         load(directory, trajectory)
     report['passes'].reverse()
     report_path.write_text(json.dumps(report))

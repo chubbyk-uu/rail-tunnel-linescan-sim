@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from ssb_tools import curved_relief_estimate as estimator
+from ssb_tools.curved_relief_longitudinal import profile_disparity
 from ssb_tools.surface_relief import LayeredSurfaceRelief, SurfaceRelief
 
 
@@ -17,6 +18,29 @@ def test_depth_remap_keeps_unsupported_and_ambiguous_points_empty():
     np.testing.assert_array_equal(mapped[0], [1., 2., 0., 4., 5., 6.])
     np.testing.assert_allclose(mapped[1], [1., 4/3, 0., 0., 0., 6.])
     np.testing.assert_array_equal(monotone, [True, False])
+
+
+def test_adaptive_crop_context_keeps_the_core_and_stops_at_alignment_edges():
+    point = dict(station=.08, lo=-110, hi=14)
+    base = .08+.0002*np.arange(-110, 15)
+    expanded = estimator.crop_stations(point, .0002, [.055, .085])
+    np.testing.assert_array_equal(expanded[(expanded >= base[0]) & (expanded <= base[-1])], base)
+    assert expanded[0] >= .055 and expanded[-1] <= .085
+    assert expanded[0] < base[0] and expanded[-1] > base[-1]
+    np.testing.assert_array_equal(estimator.crop_stations(dict(point, seed=True), .0002, [.055, .085]), base)
+
+
+def test_longitudinal_stereo_resolves_axial_texture_and_rejects_missing_or_ambiguous_rows():
+    x = np.arange(481)
+    frequencies = np.asarray([.36, .52, .83, 1.16, 1.38])
+    left = np.sin(x[:, None]*frequencies).sum(axis=1)
+    right = np.sin((x[:, None]-4.2)*frequencies).sum(axis=1)
+    images = np.stack([np.stack([row, row, .0*row]) for row in (left, right)]).astype(np.float32)
+    valid = np.ones_like(images, dtype=bool)
+    valid[1, 1, 239:242] = False
+    shift, usable = profile_disparity(images, valid, [220, 240, 260])
+    np.testing.assert_allclose(shift[0], 4.2, atol=.13)
+    np.testing.assert_array_equal(usable, [[True]*3, [False]*3, [False]*3])
 
 
 def test_layered_depth_keeps_earlier_observations_and_unsupported_coordinates():

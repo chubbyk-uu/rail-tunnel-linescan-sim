@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from . import public_audit, unroll_cuda
+from . import curved_relief_longitudinal as longitudinal
 from .global_cuda import GlobalCudaRaster
 from .global_resample import inverse_points
 from .match_bands import verified_bands
@@ -75,6 +76,9 @@ def estimate_crop(point, model, coefficients, bands, xs, qs, images, counts, dx,
     na, nb = counts
     if np.any(na > 1) or np.any(nb > 1):
         raise RuntimeError('one source band per stereo crop is required')
+    if point.get('longitudinal'):
+        return longitudinal.estimate(point, model, coefficients, bands, xs, qs, images, counts, dx, dq,
+                                     radial_slope, remap_depth)
     ma, mb = na == 1, nb == 1
     mask, detection = long_dark_mask(da, ma, dx)
     padding = int(np.ceil(.003/dx))
@@ -108,7 +112,11 @@ def estimate_crop(point, model, coefficients, bands, xs, qs, images, counts, dx,
     if background.sum() < 128:
         return None, dict(evidence, reason='insufficient observed flat reference')
 
-    anchors = xs[[0, len(xs)//2, -1]]
+    core_lo = point['station']+dx*point['lo']
+    core_hi = point['station']+dx*point['hi']
+    core = (xs >= core_lo-1e-12) & (xs <= core_hi+1e-12)
+    axis = xs[core]
+    anchors = axis[[0, len(axis)//2, -1]]
     slopes = [radial_slope(model, coefficients, band, qs, anchors) for band in bands]
     if any(side is None for side in slopes):
         return None, dict(evidence, reason='one band lacks local stereo anchors')
@@ -121,6 +129,9 @@ def estimate_crop(point, model, coefficients, bands, xs, qs, images, counts, dx,
     depth = np.clip((flow[..., 0]-bias)*dx/gain, 0, .03)
     depth[~(support & mask)] = 0
     data, monotone = remap_depth(xs, depth, slope_a, support & mask)
+    # Context contributes source matches and remapping brackets. Emit depths
+    # only in the planned window; absent observations still remain absent.
+    data[:, ~core] = 0.
     evidence.update(support=float(support[mask].mean()), rejected_rows=int((~monotone).sum()),
                     bias_px=float(bias), gain=float(np.median(gain)), depth_max_mm=float(data.max())*1000)
     columns = np.flatnonzero(np.any(data > 0, axis=0))
@@ -130,17 +141,31 @@ def estimate_crop(point, model, coefficients, bands, xs, qs, images, counts, dx,
     return dict(grid=[float(xs[lo]), float(qs[0]), dx, 4*dq], depth=data[:, lo:hi].copy()), evidence
 
 
+def crop_stations(point, dx, domain):
+    lo, hi = point['lo'], point['hi']
+    # Adaptive and gap crops can end inside a dark structure. Leave the
+    # 12-column stereo boundary plus half an 8-pixel DIS patch as context.
+    halo = 0 if any(point.get(key) for key in ('seed', 'overlap', 'longitudinal')) else 12+4
+    offsets = np.arange(lo-halo, hi+halo+1)
+    axis = point['station']+dx*offsets
+    core = (offsets >= lo) & (offsets <= hi)
+    return axis[core | ((axis >= domain[0]) & (axis <= domain[-1]))]
+
+
 def read_crop(point, segments, rasters, grid, raster_factory):
     station, q = point['station'], point['q']
     first, last = point['pair']
     lo, hi, angular = (point[name] for name in ('lo', 'hi', 'angular'))
     seed = point.get('seed', False)
     overlap = point.get('overlap', False)
+    along = point.get('longitudinal', False)
     if (any(type(value) is not int for value in (lo, hi, angular, first, last)) or
-            any(type(value) is not bool for value in (seed, overlap)) or (seed and overlap) or
+            any(type(value) is not bool for value in (seed, overlap, along)) or sum((seed, overlap, along)) > 1 or
             not np.isfinite([station, q]).all() or last != first+1):
         raise ValueError('invalid stereo crop plan')
-    if seed or overlap:
+    if along:
+        bounds_ok = (lo, hi, angular) == (-longitudinal.AXIAL, longitudinal.AXIAL, longitudinal.ANGULAR)
+    elif seed or overlap:
         bounds_ok = (lo, hi, angular) == ((-165, 165, 70) if seed else (-100, 100, 56))
     else:
         bounds_ok = -112 <= lo <= -12 and 12 <= hi <= 112 and hi-lo >= 80 and angular in (16, 24, 32)
@@ -154,8 +179,8 @@ def read_crop(point, segments, rasters, grid, raster_factory):
     segment = next((s for s in support if s.columns[0] <= x_index < s.columns[1]), support[0])
     model, coefficients = segment.model, segment.coefficients
     bands = first-segment.bands[0], last-segment.bands[0]
-    xs = station+dx*np.arange(lo, hi+1)
-    qs = q+4*dq*np.arange(-angular, angular+1)
+    xs = crop_stations(point, dx, model.wall.alignment.stations)
+    qs = q+(1 if along else 4)*dq*np.arange(-angular, angular+1)
     if model not in rasters:
         rasters[model] = raster_factory(model, coefficients)
     raster = rasters[model]
@@ -227,7 +252,7 @@ def run(root, plan_paths, output, *, workers=None):
     workers = min(6, resolve_workers()) if workers is None else resolve_workers(workers)
     root, output = Path(root).resolve(), Path(output).resolve()
     automatic = plan_paths is None
-    plans = ([output/f'plan_{i:02d}.json' for i in range(1, 5)] if automatic else
+    plans = ([output/f'plan_{i:02d}.json' for i in range(1, 6)] if automatic else
              [Path(path).resolve() for path in plan_paths])
     if not plans:
         raise ValueError('at least one stereo plan is required')
@@ -269,8 +294,12 @@ def run(root, plan_paths, output, *, workers=None):
                 planning = None
                 if automatic:
                     planning_start = time.monotonic()
-                    plan, planning = make_plan(windows, segments, layers, upstream['grid'], seed=index == 1,
-                                               overlap=index == 2, narrow_gaps=index == 4)
+                    if index == 5:
+                        plan = longitudinal.plan_crops(sampler, segments, upstream['grid'])
+                        planning = dict(longitudinal=True, supported_crops=len(plan))
+                    else:
+                        plan, planning = make_plan(windows, segments, layers, upstream['grid'], seed=index == 1,
+                                                   overlap=index == 2, narrow_gaps=index == 4)
                     path.write_text(json.dumps(plan, indent=2)+'\n')
                     planning.update(seconds=time.monotonic()-planning_start,
                                     depth_sha256=[row['sha256'] for row in results])
@@ -293,7 +322,8 @@ def run(root, plan_paths, output, *, workers=None):
         if workers > 1 and not worker_audits:
             raise RuntimeError('parallel curved relief requires audited worker results')
         public_audit.verified_states(audit, worker_audits)
-        report = dict(schema='ssb.curved_relief_estimate.v1', audit=audit, workers=workers,
+        schema = 'ssb.curved_relief_estimate.v2' if len(plans) == 5 else 'ssb.curved_relief_estimate.v1'
+        report = dict(schema=schema, audit=audit, workers=workers,
                       worker_audits=worker_audits, execution='processes' if workers > 1 else 'serial',
                       cuda_library_sha256=library_hash, passes=results, trajectory_sha256=digest,
                       wall_s=time.monotonic()-started, peak_rss_bytes=peak_rss_bytes())
@@ -313,7 +343,7 @@ def main():
     parser.add_argument('--reconstruction', required=True)
     planning = parser.add_mutually_exclusive_group(required=True)
     planning.add_argument('--plan', action='append')
-    planning.add_argument('--auto-plan', action='store_true', help='compute all four ordered plans from public inputs')
+    planning.add_argument('--auto-plan', action='store_true', help='compute ordered relief plans from public inputs')
     parser.add_argument('--output', required=True)
     parser.add_argument('--workers', type=int, help='CPU estimation processes; default up to six, 1 runs serially')
     args = parser.parse_args()
