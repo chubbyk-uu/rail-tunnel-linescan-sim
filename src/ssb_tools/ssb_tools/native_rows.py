@@ -124,6 +124,21 @@ class NativeRows:
             out[selected] = self._block(int(index))[self.local[ids[selected]]]
         return out
 
+    def raw_range(self, first, last):
+        """Copy a projection slice in contiguous runs, preserving exposure gaps."""
+        if not 0 <= first <= last <= self.shape[0]:
+            raise ValueError('native row range outside the projection')
+        out = np.empty((last - first, self.width), np.uint8)
+        if first == last:
+            return out
+        blocks, local = self.block_of[first:last], self.local[first:last]
+        breaks = np.flatnonzero((blocks[1:] != blocks[:-1]) | (np.diff(local) != 1)) + 1
+        edges = np.r_[0, breaks, len(out)]
+        for a, b in zip(edges[:-1], edges[1:]):
+            row = local[a]
+            out[a:b] = self._block(int(blocks[a]))[row:row + b - a]
+        return out
+
     def rows(self, ids):
         return correct(self.raw(ids), self.offset, self.gain, self.valid)
 
@@ -157,6 +172,11 @@ class MemoryRows(NativeRows):
 
     def raw(self, ids):
         return self.raw_rows[np.asarray(ids, np.int64)]
+
+    def raw_range(self, first, last):
+        if not 0 <= first <= last <= self.shape[0]:
+            raise ValueError('native row range outside the projection')
+        return self.raw_rows[first:last].copy()
 
     def release(self):
         pass

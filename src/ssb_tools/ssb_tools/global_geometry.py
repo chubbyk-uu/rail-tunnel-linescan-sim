@@ -6,11 +6,13 @@ No renderer, scene, reference geometry or evaluation module is imported here.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 import math
 
 import numpy as np
 from scipy.interpolate import BSpline, insert
 from scipy.sparse import csr_matrix, diags, hstack
+from .curve_projection import intersect_wall
 from .parallel_budget import resolve_workers
 from .reconstruction_support import RELATIVE_SCALE_BOUND
 from .fast_geometry import ray_values
@@ -147,6 +149,21 @@ def observed_spline_knots(sampler, lower, upper, spacing):
     return np.r_[np.repeat(lower, 4), breaks[(breaks > lower) & (breaks < upper)], np.repeat(upper, 4)]
 
 
+def trajectory_knots(sampler, domain, settings):
+    position = spline_knots(*domain, settings.position_spacing_m)
+    attitude = (observed_spline_knots(sampler, *domain, settings.attitude_spacing_m)
+                if settings.observed_knots else spline_knots(*domain, settings.attitude_spacing_m))
+    knots = [position, position, attitude, attitude]
+    if settings.fit_translation:
+        translation = position if settings.coarse_translation else attitude
+        knots += [translation, translation]
+    elif settings.fit_heave:
+        knots += [attitude]
+    if settings.fit_axis_yaw:
+        knots += [np.asarray(domain)]
+    return knots
+
+
 def curvature_stencil(knots, index, reference_spacing):
     """Second derivative on Greville progress, scaled to a declared reference step."""
     g = np.array([np.mean(knots[k+1:k+4]) for k in range(index, index+3)])
@@ -225,14 +242,8 @@ def in_chunks(function, count, factor=1., max_workers=None):
         return list(pool.map(lambda r: function(*r), ranges))
 
 
-def cylinder_points(axis, theta, tangent, correction, radius, height, radial_depth=0.):
-    """Exact Ry(pitch) Rx(roll) rays, including rotation of the upright support.
-
-    correction columns: carriage dx [m], scan phase dq [m], roll/pitch [rad],
-    optional heave [m] (five fields), lateral/heave [m] (six fields),
-    or lateral/heave plus axis yaw [rad] (seven fields).
-    The cylinder axis is the nominal origin in y,z. No actual tunnel mesh is read.
-    """
+def local_camera_rays(theta, tangent, correction, radius, height, body_yaw=None):
+    """Apply scan phase and body rotation, including motion of the upright support."""
     correction = np.asarray(correction)
     if correction.ndim != 2 or correction.shape[1] not in (4, 5, 6, 7) or not np.isfinite(correction).all():
         raise ValueError('finite four to seven component ray correction required')
@@ -247,12 +258,26 @@ def cylinder_points(axis, theta, tangent, correction, radius, height, radial_dep
     vx = cb*tangent+sb*rz
     vy = ry
     vz = -sb*tangent+cb*rz
-    if correction.shape[1] == 7:
-        cy, syaw = np.cos(correction[:, 6]), np.sin(correction[:, 6])
+    yaw = correction[:, 6] if correction.shape[1] == 7 else None
+    if body_yaw is not None:
+        yaw = body_yaw if yaw is None else body_yaw + yaw
+    if yaw is not None:
+        cy, syaw = np.cos(yaw), np.sin(yaw)
         vx, vy = cy*vx-syaw*vy, syaw*vx+cy*vy
-    ox = axis+dx+height*sb*ca
-    oy = lateral-height*sa
+    ox = height*sb*ca
+    oy = -height*sa
+    if body_yaw is not None:
+        c, s = np.cos(body_yaw), np.sin(body_yaw)
+        ox, oy = c*ox-s*oy, s*ox+c*oy
+    oy = lateral+oy
     oz = vertical+height*(cb*ca-1)
+    return dx, ox, oy, oz, vx, vy, vz
+
+
+def cylinder_points(axis, theta, tangent, correction, radius, height, radial_depth=0.):
+    """Exact camera rays on a nominal straight cylinder, without optical-mesh inputs."""
+    dx, ox, oy, oz, vx, vy, vz = local_camera_rays(theta, tangent, correction, radius, height)
+    ox = axis+dx+ox
     aa = vy*vy+vz*vz
     bb = 2*(oy*vy+oz*vz)
     cc = oy*oy+oz*oz-(radius+radial_depth)**2
@@ -325,27 +350,24 @@ def cylinder_derivatives(axis, theta, tangent, correction, radius, height):
 class Trajectory:
     scale = .001  # solve in mm and mrad, geometry always uses m and rad
 
-    def __init__(self, sampler, radius, height, settings=GeometrySettings(), knots=None):
+    def __init__(self, sampler, radius, height, settings=GeometrySettings(), knots=None, body_heading=None):
         settings.validate()
+        self.wall = getattr(sampler, 'wall', None)
+        if self.wall is not None and (settings.geometry_backend == 'cpu' or settings.relative_encoder_scale):
+            raise ValueError('curved D3 requires CUDA or NumPy geometry and fixed nominal encoder scale')
         if not np.isfinite([radius, height]).all() or radius <= 0 or height <= 0:
             raise ValueError('positive nominal radius and support height required')
         self.sampler, self.radius, self.height, self.settings = sampler, radius, height, settings
+        self.body_heading = body_heading
+        if body_heading is not None and (self.wall is None or body_heading.shape != (len(sampler.projection),)
+                                         or not np.isfinite(body_heading).all()):
+            raise ValueError('finite absolute encoder headings required for all curved native exposures')
         self.relief = None
         self._ray_cache = None
         axis = sampler.projection['x_axis_m']
         self.domain = [float(axis.min()), float(axis.max())]
         if knots is None:
-            position = spline_knots(*self.domain, settings.position_spacing_m)
-            attitude = (observed_spline_knots(sampler, *self.domain, settings.attitude_spacing_m)
-                        if settings.observed_knots else spline_knots(*self.domain, settings.attitude_spacing_m))
-            knots = [position, position, attitude, attitude]
-            if settings.fit_translation:
-                translation = position if settings.coarse_translation else attitude
-                knots += [translation, translation]
-            elif settings.fit_heave:
-                knots += [attitude]
-            if settings.fit_axis_yaw:
-                knots += [np.asarray(self.domain)]
+            knots = trajectory_knots(sampler, self.domain, settings)
         self.fields = ['carriage_dx_m', 'scan_phase_dq_m', 'roll_rad', 'pitch_rad']
         if settings.fit_translation:
             self.fields += ['carriage_lateral_m', 'carriage_vertical_m']
@@ -427,15 +449,50 @@ class Trajectory:
             extents.append((lo, hi))
         return extents
 
-    def points(self, axis, theta, tangent, coefficients, bases=None):
+    def points(self, axis, theta, tangent, coefficients, bases=None, heading=None):
         if bases is None:
             local = np.column_stack([BSpline(k, coefficients[self.starts[i]:self.starts[i+1]]*self.scale, self.degrees[i],
                                              extrapolate=False)(axis) for i, k in enumerate(self.knots)])
             local = self.apply_encoder_scale(local, axis, coefficients)
         else:
             local = self.parameters(coefficients, bases, axis)
-        return cylinder_points(axis, theta, tangent, local,
-                               self.radius, self.height)
+        return self.project_rays(axis, theta, tangent, local, heading=heading)
+
+    def body_yaw(self, station, heading):
+        if self.body_heading is None:
+            return None
+        if heading is None:
+            raise ValueError('native exposure heading is required')
+        return heading - self.wall.alignment.frame(station)[1]
+
+    def project_rays(self, axis, theta, tangent, local, depth=0., heading=None):
+        if self.wall is None:
+            return cylinder_points(axis, theta, tangent, local, self.radius, self.height, depth)
+        yaw = self.body_yaw(axis + local[:, 0], heading)
+        dx, ox, oy, oz, vx, vy, vz = local_camera_rays(theta, tangent, local, self.radius, self.height, yaw)
+        return intersect_wall(self.wall.alignment, self.radius, axis + dx, np.column_stack((ox, oy, oz)),
+                              np.column_stack((vx, vy, vz)), depth)
+
+    def local_derivatives(self, axis, theta, tangent, local, heading=None):
+        if self.wall is None:
+            return cylinder_derivatives(axis, theta, tangent, local, self.radius, self.height)
+        eps = 1e-6  # metres or radians, in the local parameter units
+        delta = np.zeros_like(local)
+        derivative = np.empty((7, *local.shape))
+        yaw = self.body_yaw(axis + local[:, 0], heading)
+        for field in range(local.shape[1]):
+            delta[:, field] = eps
+            yp, ym = yaw, yaw
+            if field == 0 and yaw is not None:
+                yp = self.body_yaw(axis + local[:, 0] + eps, heading)
+                ym = self.body_yaw(axis + local[:, 0] - eps, heading)
+            plus = local_camera_rays(theta, tangent, local + delta, self.radius, self.height, yp)
+            minus = local_camera_rays(theta, tangent, local - delta, self.radius, self.height, ym)
+            derivative[:, :, field] = (np.asarray(plus) - np.asarray(minus)) / (2 * eps)
+            delta[:, field] = 0
+        dx, ox, oy, oz, vx, vy, vz = local_camera_rays(theta, tangent, local, self.radius, self.height, yaw)
+        return intersect_wall(self.wall.alignment, self.radius, axis + dx, np.column_stack((ox, oy, oz)),
+                              np.column_stack((vx, vy, vz)), derivatives=derivative)
 
     def prepare_ray_cache(self, coefficients, budget_bytes=256 << 20):
         """Cache image-fitted corrections on public exposure progress, never poses.
@@ -488,6 +545,7 @@ class Trajectory:
         n = len(table)
         axis = np.empty((n, 4)); theta = np.empty((n, 4)); tangent = np.empty((n, 4))
         weights = np.empty((n, 4)); angular = table[side+'_angular_weight']
+        headings = np.empty((n, 4)) if self.body_heading is not None else None
         for r, (name, row_weight) in enumerate((('lower', 1-angular), ('upper', angular))):
             sequence = table[side+'_'+name+'_sequence']
             ids = np.searchsorted(p['sequence'], sequence)
@@ -506,14 +564,35 @@ class Trajectory:
                 theta[:, k] = p['theta_rad'][ids]-2*math.pi*p['segment'][ids]
                 tangent[:, k] = self.sampler.offsets[column]/self.radius
                 weights[:, k] = row_weight*cw
+                if headings is not None:
+                    headings[:, k] = self.body_heading[ids]
         if not np.isfinite(angular).all() or np.any((angular < 0) | (angular > 1)):
             raise ValueError('invalid native angular interpolation weight')
         nominal = np.column_stack(((weights*(axis+self.radius*tangent)).sum(1),
                                    (weights*self.radius*theta).sum(1)))
         claimed = np.column_stack((table['x_'+side+'_m'], table['q_'+side+'_m']))
-        if not np.allclose(nominal, claimed, rtol=0, atol=1e-8):
-            raise ValueError('native sources disagree with D2 nominal coordinates')
-        return RaySet(self, axis, theta, tangent, weights)
+        if self.wall is None:
+            if not np.allclose(nominal, claimed, rtol=0, atol=1e-8):
+                raise ValueError('native sources disagree with D2 nominal coordinates')
+        else:
+            self.verify_curved_sources(table, side, claimed)
+        return RaySet(self, axis, theta, tangent, weights, headings)
+
+    def verify_curved_sources(self, table, side, claimed):
+        bands = table['band_' + side]
+        for band in np.unique(bands):
+            mask = bands == band
+            x, q = claimed[mask].T
+            lo, hi, weight, supported, d0, d1 = self.sampler.source_pixels(band, x, q / self.radius)
+            paired_weight = table[side + '_angular_weight'][mask]
+            if not supported.all() or not np.allclose(weight, paired_weight, rtol=0, atol=1e-10):
+                raise ValueError('curved match angular sources disagree with the public nominal projection')
+            for name, rows, delta in [('lower', lo, d0), ('upper', hi, d1)]:
+                sequence = self.sampler.projection['sequence'][rows]
+                column = np.interp(delta, self.sampler.offsets, self.sampler.columns)
+                if (not np.array_equal(sequence, table[side + '_' + name + '_sequence'][mask]) or
+                        not np.allclose(column, table[side + '_' + name + '_column'][mask], rtol=0, atol=1e-8)):
+                    raise ValueError('curved match native sources disagree with the public nominal projection')
 
     def forward(self, band, x, q, coefficients, radial_depth=None):
         """Map coordinates within recorded pixel footprints, not only row centres.
@@ -526,16 +605,27 @@ class Trajectory:
         row_sources still rejects uncovered gaps and missing observations.
         """
         x, q = np.broadcast_arrays(x, q)
-        lo, hi, w, supported = self.sampler.row_sources(band, q.ravel()/self.radius)
+        if self.wall is None:
+            lo, hi, w, supported = self.sampler.row_sources(band, q.ravel()/self.radius)
+            offsets = tuple(x.ravel() - self.sampler.projection['x_axis_m'][ids] for ids in (lo, hi))
+        else:
+            lo, hi, w, supported, d0, d1 = self.sampler.source_pixels(band, x.ravel(), q.ravel()/self.radius)
+            offsets = (d0, d1)
         result = np.zeros((x.size, 2))
-        for ids, weight in ((lo, 1-w), (hi, w)):
+        for ids, weight, offset in ((lo, 1-w, offsets[0]), (hi, w, offsets[1])):
             p = self.sampler.projection[ids]
             axis = p['x_axis_m']; theta = p['theta_rad']-2*math.pi*p['segment']
-            theta = np.where(lo == hi, q.ravel()/self.radius, theta)
-            tangent = (x.ravel()-axis)/self.radius
+            if self.wall is None:
+                theta = np.where(lo == hi, q.ravel()/self.radius, theta)
+            else:
+                wall_x, wall_y, wall_z = self.wall.wall(x.ravel(), q.ravel()/self.radius)
+                direction = self.wall.angle(ids, wall_x, wall_y, wall_z, q.ravel()/self.radius)
+                theta = np.where(lo == hi, direction, theta)
+            tangent = offset/self.radius
             local = self.ray_parameters(ids, coefficients)
             depth = np.broadcast_to(radial_depth, x.shape).ravel() if radial_depth is not None else 0.
-            points = cylinder_points(axis, theta, tangent, local, self.radius, self.height, depth)
+            heading = None if self.body_heading is None else self.body_heading[ids]
+            points = self.project_rays(axis, theta, tangent, local, depth, heading)
             if self.relief is not None and radial_depth is None:
                 depth = self.relief.depth(points[:, 0], points[:, 1])
                 affected = depth > 0
@@ -543,8 +633,9 @@ class Trajectory:
                     for _ in range(8):
                         current = points[affected]
                         depth = self.relief.depth(current[:, 0], current[:, 1])
-                        updated = cylinder_points(axis[affected], theta[affected], tangent[affected], local[affected],
-                                                  self.radius, self.height, depth)
+                        updated = self.project_rays(axis[affected], theta[affected], tangent[affected],
+                                                    local[affected], depth,
+                                                    None if heading is None else heading[affected])
                         change = np.max(abs(updated-current), initial=0.)
                         points[affected] = updated
                         if change < 1e-10:
@@ -571,14 +662,19 @@ class Trajectory:
                 correction_fraction=float(coefficients[self.scale_index]*self.scale),
                 convention='x = encoder_x + fraction*(encoder_x-reference) + bounded local dx',
                 interpretation='image-constrained relative scale with fixed radius/lens priors; not a true wheel diameter')
+        if self.wall is not None:
+            result['model'] = 'local camera motion and ray intersection on the public planar alignment'
+            result['curvature_knots'] = np.column_stack((self.wall.alignment.stations,
+                                                         self.wall.alignment.curvatures)).tolist()
         return result
 
 
 class RaySet:
-    def __init__(self, model, axis, theta, tangent, weights):
+    def __init__(self, model, axis, theta, tangent, weights, heading=None):
         self.model = model
         self.axis, self.theta, self.tangent = axis.ravel(), theta.ravel(), tangent.ravel()
         self.weights = weights
+        self.heading = None if heading is None else heading.ravel()
         self.bases = model.bases(self.axis)
         self.reducer = csr_matrix((np.ones(len(self.axis)),
             (np.repeat(np.arange(len(self.weights)), 4), np.arange(len(self.axis)))),
@@ -590,10 +686,15 @@ class RaySet:
         # Elementwise per ray: chunking leaves every hit bit-identical.
         # CUDA accelerates the training assembly; final diagnostic rays are
         # explicitly CPU geometry, also recorded in the backend identity.
-        function = ray_values if model.settings.geometry_backend != 'numpy' else cylinder_points
-        points = np.concatenate(in_chunks(lambda a, b: function(
-            self.axis[a:b], self.theta[a:b], self.tangent[a:b], local[a:b], model.radius, model.height),
-            len(self.axis)))
+        function = model.project_rays
+        if model.wall is None and model.settings.geometry_backend != 'numpy':
+            function = partial(ray_values, radius=model.radius, height=model.height)
+        def project(first, last):
+            span = slice(first, last)
+            extra = {} if self.heading is None else {'heading': self.heading[span]}
+            return function(self.axis[span], self.theta[span], self.tangent[span], local[span], **extra)
+
+        points = np.concatenate(in_chunks(project, len(self.axis)))
         return np.sum(points.reshape(-1, 4, 2)*self.weights[..., None], axis=1)
 
     def derivatives(self, coefficients):
@@ -601,9 +702,11 @@ class RaySet:
         model = self.model
         local = model.parameters(coefficients, self.bases, self.axis)
         def derivative(first, last):
-            args = (self.axis[first:last], self.theta[first:last], self.tangent[first:last],
-                    local[first:last], model.radius, model.height)
-            return ray_values(*args, derivatives=True) if model.settings.geometry_backend != 'numpy' else cylinder_derivatives(*args)
+            args = (self.axis[first:last], self.theta[first:last], self.tangent[first:last], local[first:last])
+            if model.wall is None and model.settings.geometry_backend != 'numpy':
+                return ray_values(*args, model.radius, model.height, derivatives=True)
+            heading = None if self.heading is None else self.heading[first:last]
+            return model.local_derivatives(*args, heading=heading)
         return np.concatenate(in_chunks(derivative,
             len(self.axis)))
 

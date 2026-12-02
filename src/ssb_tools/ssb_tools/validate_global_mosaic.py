@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 import numpy as np
 from ssb_tools.global_resample import load_global, corrected_tile
-from ssb_tools.initial_unroll import grid_axes, release_pages, MOSAIC_INVALID, MOSAIC_SCALE
+from ssb_tools.initial_unroll import accumulate_run_histogram, grid_axes, release_pages, MOSAIC_INVALID, MOSAIC_SCALE
 from ssb_tools.match_bands import verified_bands
 from ssb_tools.public_capture import confined_file
 from ssb_tools.session import read_json, sha256_file
@@ -14,7 +14,23 @@ from ssb_tools.wall_coverage import RUN_DTYPE
 from ssb_tools.provenance import stage_record
 
 
-def relief_reference_positions(model, angles, xs):
+def verify_stored_rows(values, count, runs, first_row):
+    """Check every pixel against already validated, contiguous coverage runs."""
+    rows = runs['q_bin']-first_row
+    columns = runs['x_begin']
+    first_counts = count[rows, columns]
+    if (not np.array_equal(first_counts, np.minimum(runs['count'], 255)) or
+            not np.array_equal(count[rows, runs['x_end']-1], first_counts)):
+        raise ValueError('stored image/count/run disagree')
+    # Once both ends of every run match, changes at run boundaries are
+    # guaranteed. Any additional change must be inside a run and is invalid.
+    boundary_changes = np.count_nonzero((columns[1:] != 0) & (first_counts[1:] != first_counts[:-1]))
+    if (np.count_nonzero(count[:, 1:] != count[:, :-1]) != boundary_changes or
+            not np.array_equal(count == 0, values == MOSAIC_INVALID)):
+        raise ValueError('stored image/count/run disagree')
+
+
+def relief_reference_positions(model, angles, xs, patches=None):
     """Fixed public-depth rule, evaluated before reading output values/errors.
 
     Random probes can miss every narrow groove. Probe up to 16 evenly spaced
@@ -24,7 +40,7 @@ def relief_reference_positions(model, angles, xs):
     if model.relief is None: return set()
     qs = angles*model.radius
     candidates = []
-    for patch in model.relief.patches:
+    for patch in (model.relief.patches if patches is None else patches):
         x0, q0, dx, dq = patch['grid']; data = patch['depth']
         xa = int(np.searchsorted(xs, x0-1e-12))
         xb = int(np.searchsorted(xs, x0+(data.shape[1]-1)*dx+1e-12, side='right'))
@@ -56,7 +72,7 @@ def relief_reference_positions(model, angles, xs):
     return {candidates[i] for i in indices}
 
 
-def validate(unroll, trajectory, mosaic, output):
+def validate(unroll, trajectory, mosaic, output, raw=None):
     started = time.monotonic()
     mosaic = Path(mosaic).resolve(); output = Path(output).resolve()
     if any(output.is_relative_to(Path(p).resolve()) for p in (unroll, trajectory, mosaic)):
@@ -69,12 +85,36 @@ def validate(unroll, trajectory, mosaic, output):
         path = confined_file(mosaic, str(Path(name).relative_to(mosaic)))
         if sha256_file(path) != digest:
             raise ValueError('mosaic product hash mismatch: '+path.name)
-    sampler, upstream, inputs = verified_bands(unroll)
+    sampler, upstream, inputs = verified_bands(unroll, raw)
+    segmented_reference = shared = None
+    segments = None
     try:
-        model, coefficients, _, trajectory_inputs = load_global(trajectory, sampler, upstream, unroll)
-        for path in inputs+trajectory_inputs:
-            if record['inputs'].get(str(path)) != sha256_file(path):
+        if 'segmented' in report:
+            from .segmented_reconstruction import SegmentedRaster, load
+            segments, trajectory_inputs = load(trajectory, sampler, upstream, unroll)
+            if report['segmented']['column_ranges'] != [list(s.columns) for s in segments]:
+                raise ValueError('mosaic segment ownership differs from the trajectory')
+            relief_dir = report['segmented'].get('curved_relief')
+            if bool(relief_dir) != report.get('surface_relief', False):
+                raise ValueError('mosaic shared depth declaration differs from its report')
+            if relief_dir:
+                from .curved_relief_product import load as load_relief
+                shared, depth_inputs = load_relief(relief_dir, Path(trajectory).resolve()/'provenance.json',
+                                                   expected_inputs=record['inputs'])
+                trajectory_inputs.extend(depth_inputs)
+            segmented_reference = SegmentedRaster(segments, upstream['grid'], 'cpu', shared_relief=shared)
+        else:
+            model, coefficients, _, trajectory_inputs = load_global(trajectory, sampler, upstream, unroll)
+        public_paths = inputs+trajectory_inputs
+        # verified_bands has already matched every raw block to its D1 hash.
+        native_digests = {sampler.native.raw_dir/block['file']: block['sha256']
+                          for block in getattr(sampler.native, 'blocks', ())}
+        verified_inputs = {}
+        for path in public_paths:
+            digest = native_digests.get(path) or sha256_file(path)
+            if record['inputs'].get(str(path)) != digest:
                 raise ValueError('mosaic belongs to different verified public inputs')
+            verified_inputs[str(path)] = digest
         if report['grid'] != upstream['grid']:
             raise ValueError('mosaic grid differs from declared target')
         fusion_reference = None
@@ -98,17 +138,16 @@ def validate(unroll, trajectory, mosaic, output):
                     np.any(runs['x_begin'][new_row] != 0) or np.any(runs['x_end'][end_row] != nx) or
                     np.any(runs['x_begin'][1:][~new_row[1:]] != runs['x_end'][:-1][~new_row[1:]])):
                 raise ValueError('coverage runs contain a gap, overlap or missing row')
+            # The row column of a structured array is strided. Searching it for
+            # every batch would repeatedly copy it in NumPy.
+            row_offsets = np.r_[np.flatnonzero(new_row), len(runs)]
             histogram = {}
-            row_batch = max(1, min(64, (1 << 20)//nx))
+            row_batch = max(1, min(64, (1 << 23)//nx))
             for a in range(0, nq, row_batch):
                 b = min(nq, a+row_batch)
-                part = runs[np.searchsorted(runs['q_bin'], a):np.searchsorted(runs['q_bin'], b)]
-                exact = np.repeat(part['count'], part['x_end']-part['x_begin']).reshape(b-a, nx)
-                if (not np.array_equal(np.minimum(exact, 255), count[a:b]) or
-                        not np.array_equal(exact == 0, values[a:b] == MOSAIC_INVALID)):
-                    raise ValueError('stored image/count/run disagree')
-                for number, n in zip(*np.unique(exact, return_counts=True)):
-                    histogram[int(number)] = histogram.get(int(number), 0)+int(n)
+                part = runs[row_offsets[a]:row_offsets[b]]
+                verify_stored_rows(values[a:b], count[a:b], part, a)
+                accumulate_run_histogram(histogram, part)
                 release_pages(values); release_pages(count)
             stats = report['products']['optimized']['coverage']
             expected = {str(k): int(n) for k, n in sorted(histogram.items())}
@@ -119,8 +158,20 @@ def validate(unroll, trajectory, mosaic, output):
             rng = np.random.default_rng(20261003)
             positions = {(0, 0), (0, nx-1), (nq-1, 0), (nq-1, nx-1)}
             positions.update(zip(rng.integers(0, nq, 64).tolist(), rng.integers(0, nx, 64).tolist()))
-            relief_positions = relief_reference_positions(model, angles, xs)
+            relief_positions = set() if segmented_reference else relief_reference_positions(model, angles, xs)
+            if shared is not None:
+                patches = sorted((p for layer in shared.layers for p in layer.patches),
+                                 key=lambda p: (p['grid'][0], p['grid'][1]))
+                indices = np.unique(np.linspace(0, len(patches)-1, min(16, len(patches)), dtype=int))
+                reference = segmented_reference.engines[0].model
+                relief_positions = relief_reference_positions(reference, angles, xs, [patches[i] for i in indices])
+                if not relief_positions:
+                    raise ValueError('curved depth has no positive reference probes in the mosaic')
             positions.update(relief_positions)
+            if segmented_reference:
+                rows = np.linspace(0, nq-1, 17, dtype=int)
+                for _, cut in report['segmented']['column_ranges'][:-1]:
+                    positions.update((int(q), column) for q in rows for column in (cut-1, cut))
             fusion_positions = set()
             if fusion_reference is not None:
                 from .seam_fusion import reference_positions
@@ -130,7 +181,9 @@ def validate(unroll, trajectory, mosaic, output):
                 positions.update(fusion_positions)
             maximum = 0; probes = []
             for q, x in sorted(positions):
-                if fusion_reference is None:
+                if segmented_reference:
+                    v, n, _ = segmented_reference.tile(angles[q:q+1], xs[x:x+1])
+                elif fusion_reference is None:
                     v, n = corrected_tile(model, coefficients, np.array([angles[q]*model.radius]), np.array([xs[x]]))
                 else:
                     v, n, primary, secondary, weights = fusion_reference.components(np.array([angles[q]]), np.array([xs[x]]))
@@ -157,12 +210,20 @@ def validate(unroll, trajectory, mosaic, output):
             wall_s=time.monotonic()-started)
         output.mkdir(parents=True, exist_ok=False)
         (output/'report.json').write_text(json.dumps(result, indent=2)+'\n')
-        (output/'provenance.json').write_text(json.dumps(stage_record('global_mosaic_validation',
-            inputs+trajectory_inputs+[record_path, mosaic/'report.json'], [output/'report.json'],
+        validation_record = stage_record('global_mosaic_validation',
+            public_paths+[record_path, mosaic/'report.json'], [output/'report.json'],
             dict(seed=20261003, full_pixel_consistency=True,
-                 relief_probe_rule='up to 16 evenly spaced positive public patch samples within output cell centres')), indent=2)+'\n')
+                 relief_probe_rule='up to 16 evenly spaced positive public patch samples within output cell centres'))
+        if any(validation_record['inputs'][path] != digest for path, digest in verified_inputs.items()):
+            raise ValueError('mosaic public inputs changed during validation')
+        (output/'provenance.json').write_text(json.dumps(validation_record, indent=2)+'\n')
         return result
     finally:
+        if segmented_reference is not None:
+            segmented_reference.close()
+        elif segments is not None:
+            for segment in segments:
+                segment.model.sampler.native.close()
         if hasattr(sampler.native, 'close'):
             sampler.native.close()
 
@@ -171,6 +232,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ('unroll', 'trajectory', 'mosaic', 'output'):
         parser.add_argument('--'+arg, required=True)
+    parser.add_argument('--raw', help='relocated public raw directory used for the mosaic')
     result = validate(**vars(parser.parse_args()))
     print(json.dumps({k: result[k] for k in ('status', 'total_pixels', 'missing_pixels', 'coverage_gate', 'wall_s')}))
     raise SystemExit(0 if result['coverage_gate'] == 'pass' else 1)

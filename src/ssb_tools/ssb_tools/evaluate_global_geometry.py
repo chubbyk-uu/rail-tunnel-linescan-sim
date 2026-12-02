@@ -492,6 +492,8 @@ def run(session_root, unroll, trajectory, output, scene=None, spacing_m=.2, samp
     try:
         verify_session(session, upstream)
         model, coefficients, optimized, trajectory_inputs = load_global(trajectory, sampler, upstream, unroll)
+        if model.wall is not None:
+            raise ValueError('independent curved seam scoring requires the curved optical mesh evaluator')
         grid = upstream['grid']; pitch = [grid['dx_m'], grid['dq_m']]
         windows = shared_seam_plan(model, coefficients, grid, spacing_m, workers)
         planned = [w for w in windows if w['status'] in ('planned', 'unmeasurable')]

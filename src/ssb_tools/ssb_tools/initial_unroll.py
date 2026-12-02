@@ -1,4 +1,4 @@
-"""Stage D1: flat-correct native pixels and project measured rays onto a nominal cylinder.
+"""Stage D1: flat-correct native pixels and project measured rays onto a nominal wall.
 
 Only PublicCapture inputs are used. Individual helical bands remain independently
 sampleable; the first mosaic selects one band without blending or fitting motion.
@@ -14,6 +14,9 @@ from pathlib import Path
 import time
 import numpy as np
 from PIL import Image
+import yaml
+from .curve_projection import CurvedWall, support_factor
+from .planar_alignment import PlanarAlignment
 from .provenance import stage_record
 from .public_capture import PublicCapture, confined_file
 from .session import sha256_file
@@ -68,6 +71,7 @@ class BandSampler:
         self.native = image if hasattr(image, 'gather') else FloatRows(np.asarray(image))
         if not np.any(geometry_valid): raise ValueError('no calibrated usable columns')
         usable = np.asarray(output_offsets)[np.asarray(geometry_valid, bool)]
+        self.axial_span = (float(usable[0]), float(usable[-1]))
         self.band_x = []
         for segment in self.segments:
             ids = np.flatnonzero(projection['segment'] == segment)
@@ -133,6 +137,61 @@ class BandSampler:
         return value.astype(np.float32), valid, score
 
 
+class CurveBandSampler(BandSampler):
+    """The recorded rows that observe a wall angle can vary with station."""
+    def __init__(self, projection, image, offsets, output_offsets, geometry_valid, footprint, alignment, radius):
+        super().__init__(projection, image, offsets, output_offsets, geometry_valid, footprint)
+        self.wall = CurvedWall(alignment, radius, projection['x_axis_m'])
+        lo, hi = self.axial_span
+        self.axial_span = (min(lo, lo * self.wall.reach_factor), max(hi, hi * self.wall.reach_factor))
+        self.band_x = [(float(projection['x_axis_m'][a:b].min() + self.axial_span[0]),
+                        float(projection['x_axis_m'][a:b].max() + self.axial_span[1])) for a, b in self.bounds]
+
+    def source_pixels(self, band, xs, angles):
+        a, b = self.bounds[band]
+        xs, angles = np.broadcast_arrays(xs, angles)
+        return self.wall.exposures(a, self.phases[band], self.projection['lattice_row'][a:b],
+                                   self.footprint, xs, angles)
+
+    def sample(self, band, angles, xs, sources=False):
+        xs, angles = np.asarray(xs, float)[None, :], np.asarray(angles, float)[:, None]
+        lo, hi, weight, supported, d0, d1 = self.source_pixels(band, xs, angles)
+
+        def along(rows, delta):
+            u = np.interp(delta, self.offsets, self.columns)
+            left = np.floor(u).astype(np.int32)
+            right = np.minimum(left + 1, len(self.offsets) - 1)
+            v0, v1 = self.native.gather(rows.ravel(), left.reshape(-1, 1), right.reshape(-1, 1))
+            v0, v1 = v0.reshape(u.shape), v1.reshape(u.shape)
+            cu = np.interp(delta, self.output_offsets, self.columns)
+            c0 = np.floor(cu).astype(np.int32)
+            c1 = np.minimum(c0 + 1, len(self.offsets) - 1)
+            valid = ((delta >= self.offsets[0]) & (delta <= self.offsets[-1]) &
+                     (delta >= self.output_offsets[0]) & (delta <= self.output_offsets[-1]) &
+                     self.geometry_valid[c0] & self.geometry_valid[c1] & np.isfinite(v0) & np.isfinite(v1))
+            w = (u - left).astype(np.float32)
+            return v0 * (1 - w) + v1 * w, valid, u
+
+        v0, valid0, u0 = along(lo, d0)
+        v1, valid1, u1 = along(hi, d1)
+        valid = supported & valid0 & valid1
+        value = np.where(valid, v0 * (1 - weight) + v1 * weight, np.nan).astype(np.float32)
+        score = np.minimum(u0, len(self.offsets) - 1 - u0)
+        if sources:
+            return value, valid, score, dict(lower=lo, upper=hi, angular_weight=weight,
+                                             lower_column=u0, upper_column=u1)
+        return value, valid, score
+
+
+def make_sampler(projection, native, offsets, output_offsets, valid, footprint, curve=None):
+    if curve is not None:
+        alignment = PlanarAlignment(curve['curvature_knots'])
+        if np.any(alignment.curvatures):
+            return CurveBandSampler(projection, native, offsets, output_offsets, valid, footprint,
+                                    alignment, curve['radius_m'])
+    return BandSampler(projection, native, offsets, output_offsets, valid, footprint)
+
+
 def retained_band_rows(rows, x_axis, usable, target, reach):
     """Keep complete recorded scans that can reach the ROI within public bounds.
 
@@ -147,7 +206,7 @@ def retained_band_rows(rows, x_axis, usable, target, reach):
     return np.flatnonzero(np.isin(rows['segment'], segments))
 
 
-def prepare_sensor(capture, output, target, chunk_rows=256):
+def prepare_sensor(capture, output, target, chunk_rows=256, curve=None):
     """Retain complete ROI-supporting scans, verify raw blocks and record native sources.
 
     Nothing pixel-sized is written: the raw blocks stay the only native image store.
@@ -155,8 +214,12 @@ def prepare_sensor(capture, output, target, chunk_rows=256):
     """
     offsets, corrected_offsets, geometry_valid = sensor_geometry(capture.config, capture.calibration)
     usable = corrected_offsets[geometry_valid]
-    reach = correction_reach_m(capture.config['calibration']['radius_m'],
-                               capture.config['robot']['scan_axis_height_m'])
+    radius = capture.config['calibration']['radius_m']
+    reach = correction_reach_m(radius, capture.config['robot']['scan_axis_height_m'])
+    if curve is not None:
+        factor = support_factor(PlanarAlignment(curve['curvature_knots']), radius)
+        usable = [min(usable[0], usable[0] * factor), max(usable[-1], usable[-1] * factor)]
+        reach *= factor
     bound = capture.config.get('inspection', {}).get('relative_encoder_scale_bound_fraction', 0.)
     reach += relative_scale_reach_m([float(capture.x_axis.min()), float(capture.x_axis.max())], bound)
     selected = retained_band_rows(capture.rows, capture.x_axis, usable, target, reach)
@@ -165,11 +228,12 @@ def prepare_sensor(capture, output, target, chunk_rows=256):
         projection[name] = capture.rows[field][selected]
     projection['x_axis_m'] = capture.x_axis[selected]; projection['theta_rad'] = capture.theta[selected]
     flat = capture.calibration['flat']
+    geometry = {} if curve is None else dict(curve_json=json.dumps(curve))
     np.save(output/'projection.npy', projection)
     np.savez(output/'mapping.npz', native_x_offset_m=offsets, corrected_x_offset_m=corrected_offsets,
              geometry_valid=geometry_valid, angular_footprint_rad=capture.footprint,
              flat_offset=np.asarray(flat['offset'], np.float32), flat_gain=np.asarray(flat['gain'], np.float32),
-             flat_valid=np.asarray(flat['valid'], bool))
+             flat_valid=np.asarray(flat['valid'], bool), **geometry)
     inputs = list(capture.inputs); raw_blocks = []; saturated = 0; invalid = 0
     flat_valid = np.asarray(flat['valid'], bool)
     for block in capture.raw_index['blocks']:
@@ -193,7 +257,8 @@ def prepare_sensor(capture, output, target, chunk_rows=256):
     (output/'native_source.json').write_text(json.dumps(source, indent=2)+'\n')
     native = NativeRows(capture.root/'raw', raw_blocks, projection['sequence'], capture.width, flat,
                         verified={b['file'] for b in raw_blocks})
-    return BandSampler(projection, native, offsets, corrected_offsets, geometry_valid, capture.footprint), inputs, dict(
+    sampler = make_sampler(projection, native, offsets, corrected_offsets, geometry_valid, capture.footprint, curve)
+    return sampler, inputs, dict(
         selected_rows=len(selected), source_retention='complete recorded bands intersecting bounded ROI',
         correction_reach_m=reach, raw_blocks=raw_blocks, saturated_samples=saturated, invalid_native_samples=invalid)
 
@@ -203,13 +268,17 @@ def cpu_tile(sampler, angles, xs, bands):
     shape = (len(angles), len(xs))
     values = np.full(shape, np.nan, np.float32); number = np.zeros(shape, np.uint16)
     chosen = np.full(shape, -1, np.int16); best = np.full(shape, -np.inf, np.float32)
-    usable = sampler.output_offsets[sampler.geometry_valid]
     for band in bands:
-        lo, hi, _, supported = sampler.row_sources(band, angles)
-        if not np.any(supported): continue
-        axes = sampler.projection['x_axis_m'][np.r_[lo[supported], hi[supported]]]
-        left = np.searchsorted(xs, axes.min()+usable[0], side='left')
-        right = np.searchsorted(xs, axes.max()+usable[-1], side='right')
+        if isinstance(sampler, CurveBandSampler):
+            lo, hi = sampler.band_x[band]
+        else:
+            lower, upper, _, supported = sampler.row_sources(band, angles)
+            if not np.any(supported):
+                continue
+            axes = sampler.projection['x_axis_m'][np.r_[lower[supported], upper[supported]]]
+            lo, hi = axes.min()+sampler.axial_span[0], axes.max()+sampler.axial_span[1]
+        left = np.searchsorted(xs, lo, side='left')
+        right = np.searchsorted(xs, hi, side='right')
         if right <= left: continue
         columns = slice(left, right)
         result, valid, score = sampler.sample(band, angles, xs[columns])
@@ -252,6 +321,14 @@ def coverage_runs(counts, q0):
     return runs
 
 
+def accumulate_run_histogram(histogram, runs):
+    counts, bins = np.unique(runs['count'], return_inverse=True)
+    lengths = np.bincount(bins, weights=runs['x_end']-runs['x_begin'])
+    for count, length in zip(counts, lengths):
+        key = int(count)
+        histogram[key] = histogram.get(key, 0)+int(length)
+
+
 def rasterize(sampler, grid, output, angular_tile_rows=32, accelerator=None, mosaic=None,
               tile_columns=8192, band_pixels=1 << 24, preview_stride=None):
     """Two-dimensional tiles; only overlapping bands are visited, so work is linear in length.
@@ -287,16 +364,21 @@ def rasterize(sampler, grid, output, angular_tile_rows=32, accelerator=None, mos
                     if stored is not None:
                         lo, hi = max(c, mosaic[0]), min(d, mosaic[1])
                         if lo < hi:
-                            part = values[:, lo-c:hi-c].astype(np.float64)*MOSAIC_SCALE
+                            values_part = values[:, lo-c:hi-c]
+                            # Scaling float32 DN by 64 is exact wherever it can
+                            # produce a stored code. Keep the scratch array small.
+                            dtype = np.float32 if values_part.dtype == np.float32 else np.float64
+                            part = np.multiply(values_part, MOSAIC_SCALE, dtype=dtype)
                             ok = number[:, lo-c:hi-c] > 0
                             clipped['below_zero'] += int(np.count_nonzero(ok & (part < 0)))
                             clipped['above_range'] += int(np.count_nonzero(ok & (part > MOSAIC_INVALID-1)))
-                            code = np.where(ok, np.clip(np.rint(part), 0, MOSAIC_INVALID-1), MOSAIC_INVALID)
-                            stored[0][a:b, lo-mosaic[0]:hi-mosaic[0]] = code.astype(np.uint16)
+                            np.rint(part, out=part)
+                            np.clip(part, 0, MOSAIC_INVALID-1, out=part)
+                            part[~ok] = MOSAIC_INVALID
+                            stored[0][a:b, lo-mosaic[0]:hi-mosaic[0]] = part
                             stored[1][a:b, lo-mosaic[0]:hi-mosaic[0]] = np.minimum(number[:, lo-c:hi-c], 255)
             runs = coverage_runs(counts, q0); runs.tofile(runs_file); runs_written += len(runs)
-            for value, n in zip(*np.unique(counts, return_counts=True)):
-                histogram[int(value)] = histogram.get(int(value), 0)+int(n)
+            accumulate_run_histogram(histogram, runs)
             column_min = np.minimum.reduceat(counts, np.arange(0, nx, stride), axis=1)
             np.minimum.at(cover_min, np.arange(q0, q1)//stride, column_min)
             sampler.native.release()
@@ -371,8 +453,9 @@ def load_bands(output, raw_root=None):
                             dict(offset=arrays['flat_offset'], gain=arrays['flat_gain'], valid=arrays['flat_valid']))
     else:
         native = FloatRows(np.load(output/'sensor_flat.npy', mmap_mode='r'))
-    return BandSampler(projection, native, arrays['native_x_offset_m'], arrays['corrected_x_offset_m'],
-                       arrays['geometry_valid'], float(arrays['angular_footprint_rad']))
+    curve = json.loads(str(arrays['curve_json'])) if 'curve_json' in arrays else None
+    return make_sampler(projection, native, arrays['native_x_offset_m'], arrays['corrected_x_offset_m'],
+                        arrays['geometry_valid'], float(arrays['angular_footprint_rad']), curve)
 
 
 def select_band(sampler, theta, x):
@@ -398,9 +481,9 @@ def trace_pixel(output, q_index, x_index, raw_root=None):
     if band < 0: return dict(valid=False, contributions=[], observations=0)
     values, valid, _, sources = sampler.sample(band, [theta], [x], sources=True)
     combined = {}
-    angular = sources['angular_weight'][0]
-    for name, row, wq in [('lower_column', sources['lower'][0], 1-angular),
-                          ('upper_column', sources['upper'][0], angular)]:
+    angular = sources['angular_weight'].item()
+    for name, row, wq in [('lower_column', sources['lower'].item(), 1-angular),
+                          ('upper_column', sources['upper'].item(), angular)]:
         column = sources[name][0, 0]; left = int(math.floor(column)); alpha = column-left
         for u, wu in [(left, 1-alpha), (min(left+1, sampler.native.shape[1]-1), alpha)]:
             if wu*wq <= 0: continue
@@ -471,22 +554,62 @@ def write_review(sampler, grid, output, cover_min, stride, accelerator=None):
     return reviews
 
 
+def declared_wall(capture, alignment_path, wall_angles_deg):
+    inspection = capture.config.get('inspection', {})
+    if alignment_path is None:
+        if wall_angles_deg is not None:
+            raise ValueError('explicit wall angles require a public alignment')
+        if 'target_x_m' not in inspection:
+            raise ValueError('capture has no predeclared wall target')
+        return inspection['target_x_m'], inspection['theta_rad'], None
+    path = Path(alignment_path).resolve()
+    if 'evaluation' in path.parts:
+        raise ValueError('alignment must be a public design input')
+    definition = yaml.safe_load(path.read_text())
+    if definition.get('schema') != 'ssb.planar_alignment.v1':
+        raise ValueError('unsupported public alignment schema')
+    alignment = PlanarAlignment(definition['curvature_knots'])
+    radius = capture.config['calibration']['radius_m']
+    tunnel = capture.config['tunnel']
+    if not np.allclose(alignment.stations[[0, -1]], [tunnel['x_min_m'], tunnel['x_max_m']], rtol=0, atol=1e-9):
+        raise ValueError('alignment construction range differs from the capture')
+    support_factor(alignment, radius)
+    target = list(map(float, definition['target_m']))
+    if 'target_x_m' in inspection and target != inspection['target_x_m']:
+        raise ValueError('alignment target differs from the declared capture target')
+    if not (len(target) == 2 and alignment.stations[0] <= target[0] < target[1] <= alignment.stations[-1]):
+        raise ValueError('wall target outside the alignment')
+    angles = inspection.get('theta_rad')
+    if wall_angles_deg is not None:
+        explicit = np.deg2rad(wall_angles_deg).tolist()
+        if angles is not None and not np.allclose(angles, explicit, rtol=0, atol=1e-12):
+            raise ValueError('wall angles differ from the declared capture target')
+        angles = explicit
+    if angles is None:
+        raise ValueError('the legacy curved capture requires its predeclared wall angles')
+    gate = capture.config['gate']
+    if not gate['start_rad'] <= angles[0] < angles[1] <= gate['end_rad']:
+        raise ValueError('wall angles outside the recorded gate')
+    capture.inputs.append(path)
+    curve = dict(curvature_knots=definition['curvature_knots'], radius_m=radius, definition_sha256=sha256_file(path))
+    return target, angles, curve
+
+
 def reconstruct(root, calibration_path, output, target_x=None, pitch=.0002, angular_tile_rows=32, backend='cpu',
-                mosaic='none', mosaic_x=None, tile_columns=8192):
+                mosaic='none', mosaic_x=None, tile_columns=8192, alignment_path=None, wall_angles_deg=None):
     started = time.monotonic(); capture = PublicCapture(root, calibration_path)
     timings = dict(public_inputs_s=time.monotonic()-started)
     if backend not in ('cpu', 'cuda'): raise ValueError('unknown unroll backend')
     if mosaic not in ('none', 'roi', 'full'): raise ValueError('mosaic must be none, roi or full')
     if (mosaic == 'roi') != (mosaic_x is not None): raise ValueError('mosaic roi requires --mosaic-x, and only roi takes it')
-    inspection = capture.config.get('inspection', {})
-    full_target = inspection.get('target_x_m')
-    if full_target is None: raise ValueError('capture has no predeclared wall target')
+    full_target, angles, curve = declared_wall(capture, alignment_path, wall_angles_deg)
+    curved = curve is not None and any(knot[1] for knot in curve['curvature_knots'])
     target = list(map(float, target_x if target_x is not None else full_target))
     if not (len(target) == 2 and full_target[0] <= target[0] < target[1] <= full_target[1]):
         raise ValueError('diagnostic ROI must lie inside the declared wall target')
     if not isinstance(angular_tile_rows, int) or angular_tile_rows < 1: raise ValueError('positive tile rows required')
     if not isinstance(tile_columns, int) or tile_columns < 1: raise ValueError('positive tile columns required')
-    grid = target_grid(target, capture.config['calibration']['radius_m'], inspection['theta_rad'], pitch)
+    grid = target_grid(target, capture.config['calibration']['radius_m'], angles, pitch)
     if grid['shape'][1] > TILE_PIXELS: raise ValueError('grid width exceeds one million pixels')
     columns = None
     if mosaic == 'full': columns = (0, grid['shape'][1])
@@ -502,7 +625,7 @@ def reconstruct(root, calibration_path, output, target_x=None, pitch=.0002, angu
             raise ValueError('outputs inside a session must stay in reconstruction/')
     output.mkdir(parents=True, exist_ok=False)
     phase_start = time.monotonic()
-    sampler, inputs, sensor_report = prepare_sensor(capture, output, target)
+    sampler, inputs, sensor_report = prepare_sensor(capture, output, target, curve=curve)
     timings['prepare_sensor_s'] = time.monotonic()-phase_start
     bands = []
     for band, (a, b) in enumerate(sampler.bounds):
@@ -521,8 +644,13 @@ def reconstruct(root, calibration_path, output, target_x=None, pitch=.0002, angu
             from .unroll_cuda import CudaRaster
             accelerator = CudaRaster(sampler)
         phase_start = time.monotonic()
+        band_pixels = 1 << 24
+        if curved and backend == 'cuda':
+            tile_height = min(angular_tile_rows, TILE_PIXELS//min(nx, tile_columns))
+            if band_pixels < nx*tile_height <= 1 << 25:
+                band_pixels = nx*tile_height
         statistics, cover_min = rasterize(sampler, grid, output, angular_tile_rows, accelerator, columns,
-                                          tile_columns, preview_stride=stride)
+                                          tile_columns, band_pixels=band_pixels, preview_stride=stride)
         timings['rasterize_s'] = time.monotonic()-phase_start
         if statistics['missing_pixels'] == statistics['total_pixels']: raise ValueError('no valid projected pixels')
         phase_start = time.monotonic()
@@ -545,11 +673,14 @@ def reconstruct(root, calibration_path, output, target_x=None, pitch=.0002, angu
         optical_signature=capture.calibration['optical_signature'],
         resampling='flat-correct native uint8 columns on demand; measured geometric inverse and angular interpolation in one projection',
         provenance_mapping='grid + projection.npy + mapping.npz + native_source.json recover raw block/row/column interpolation weights (trace_pixel)',
-        limitations=['nominal centered cylinder; no IMU or actual body pose', 'no matching, optimization or seam blending',
-                     'calibration assumes radial lens and square pixels; sensor noise parameters are not reconstruction inputs'],
+        limitations=['nominal centered camera; no IMU or actual body pose',
+                     'no matching, optimization or seam blending',
+                     'radial lens and square pixel model; reconstruction excludes sensor noise parameters'],
         backend=backend_info,
         performance=dict(wall_s=time.monotonic()-started, stages=timings, peak_rss_bytes=peak_rss_bytes(),
                          rss_source='current executable /proc/self/status VmHWM'))
+    if curve is not None:
+        report['wall_geometry'] = dict(model='planar_alignment' if curved else 'straight', **curve)
     (output/'report.json').write_text(json.dumps(report, indent=2)+'\n')
     outputs = sorted(p for p in output.iterdir() if p.is_file())
     hash_start = time.monotonic()
@@ -572,12 +703,14 @@ def main():
     parser.add_argument('--mosaic', choices=['none', 'roi', 'full'], default='none',
                         help='full-resolution diagnostic mosaic; not used by D2/D3')
     parser.add_argument('--mosaic-x', type=float, nargs=2, help='mosaic roi x range [m]')
+    parser.add_argument('--alignment', type=Path, help='public nominal planar alignment for a curved capture')
+    parser.add_argument('--wall-angles-deg', type=float, nargs=2, help='predeclared legacy capture wall angles')
     parser.add_argument('--backend', choices=['cpu', 'cuda'], default='cuda',
                         help='CUDA is explicit and mandatory by default; CPU remains the reference')
     args = parser.parse_args()
     report = reconstruct(args.session, args.calibration, args.output, args.target_x,
                          args.pitch_mm/1000, args.angular_tile_rows, args.backend,
-                         args.mosaic, args.mosaic_x, args.tile_columns)
+                         args.mosaic, args.mosaic_x, args.tile_columns, args.alignment, args.wall_angles_deg)
     print(json.dumps({k: report[k] for k in ('bands', 'coverage', 'mosaic', 'performance')}))
 
 

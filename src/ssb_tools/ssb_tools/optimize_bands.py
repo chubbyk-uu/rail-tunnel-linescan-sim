@@ -11,7 +11,7 @@ from scipy.sparse import csr_matrix, diags, vstack
 from scipy.sparse.linalg import splu
 
 from .global_geometry import (MAX_COEFFICIENTS, GeometrySettings, Trajectory, add_reconstruction_arguments,
-                              curvature_stencil, cylinder_derivatives, in_chunks, refined_attitude_coefficients,
+                              curvature_stencil, in_chunks, refined_attitude_coefficients,
                               settings_from_arguments)
 from .quality_targets import SEAM_P95_PX
 from .match_bands import MATCH, verified_bands, graph_components
@@ -158,18 +158,19 @@ class PreparedFit:
                 settings.effective_points_per_window, bands)
 
     @classmethod
-    def prepare(cls, model, table, grid):
+    def prepare(cls, model, table, grid, require_connected=True):
         train, weights, descriptions = window_weights(table, grid, model.settings)
         holdout = table['inlier'].astype(bool) & table['holdout'].astype(bool)
         if not holdout.any():
             raise ValueError('independent held-out image matches required')
         if np.any(table['band_b'].astype(int) != table['band_a'].astype(int)+1):
             raise ValueError('match windows must pair adjacent bands')
-        for mask in (train, holdout):
-            pairs = np.unique(np.column_stack((table['band_a'][mask], table['band_b'][mask])).astype(int), axis=0)
-            edges = [dict(status='accepted', bands=[int(a), int(b)]) for a, b in pairs]
-            if len(graph_components(len(model.sampler.segments), edges)) != 1:
-                raise ValueError('training or held-out match graph is disconnected')
+        if require_connected:
+            for mask in (train, holdout):
+                pairs = np.unique(np.column_stack((table['band_a'][mask], table['band_b'][mask])).astype(int), axis=0)
+                edges = [dict(status='accepted', bands=[int(a), int(b)]) for a, b in pairs]
+                if len(graph_components(len(model.sampler.segments), edges)) != 1:
+                    raise ValueError('training or held-out match graph is disconnected')
         training = table[train]
         by_window = dict(window_groups(training))
         members = [by_window[item['window']] for item in descriptions]
@@ -290,8 +291,9 @@ class FixedJacobian:
             derivatives = []
             for rays, parameters in zip(self.sides, local):
                 a, b = 4*first, 4*last
-                d = cylinder_derivatives(rays.axis[a:b], rays.theta[a:b], rays.tangent[a:b], parameters[a:b],
-                                         model.radius, model.height)
+                heading = None if rays.heading is None else rays.heading[a:b]
+                d = model.local_derivatives(rays.axis[a:b], rays.theta[a:b], rays.tangent[a:b], parameters[a:b],
+                                            heading=heading)
                 derivatives.append(d.reshape(last-first, 4, -1, 2)*rays.weights[first:last, :, None, None])
             lo, hi = self.starts[first], self.starts[last]
             scale = current[first:last]/pitch
@@ -374,7 +376,8 @@ def regularizer(model):
         # vertical offsets and a rotation of output q. Fix the public midpoint
         # coordinate frame rather than spending iterations along that near-null
         # mode. Four basis entries preserve sparsity (a dense mean would not).
-        basis=model.bases(np.array([sum(model.domain)/2]))[2].tocoo()
+        from scipy.interpolate import BSpline
+        basis = BSpline.design_matrix([sum(model.domain)/2], model.knots[2], 3).tocoo()
         rows.extend([row]*len(basis.data))
         cols.extend((model.starts[2]+basis.col).tolist())
         values.extend((1e4*basis.data).tolist()); row+=1
@@ -460,7 +463,7 @@ def bounded_normal_step(normal, gradient, current, bounds, damping):
     raise ValueError('bounded normal step exceeded its active-set budget')
 
 
-def damped_solve(fun, jac, initial, bounds, native=False):
+def damped_solve(fun, jac, initial, bounds, native=False, linearize=None):
     """Bounded, damped Gauss-Newton with a sparse normal system and backtracking.
 
     Explicit priors make the small coefficient system positive definite. Solving
@@ -471,7 +474,8 @@ def damped_solve(fun, jac, initial, bounds, native=False):
     residual = fun(c); evaluations += 1
     cost = float(residual @ residual)/2
     for iteration in range(50):
-        normal, gradient = normal_equations(jac(c), residual, native)
+        normal, gradient = (linearize(c, residual) if linearize is not None else
+                            normal_equations(jac(c), residual, native))
         diagonal = np.maximum(normal.diagonal(), 1e-8)
         active = ((c <= -bounds+1e-8) & (gradient > 0)) | ((c >= bounds-1e-8) & (gradient < 0))
         projected_gradient = np.where(active, 0., gradient)
@@ -502,6 +506,16 @@ def damped_solve(fun, jac, initial, bounds, native=False):
             if damping > 1e6:
                 raise ValueError('trajectory line search failed')
     raise ValueError('global trajectory solver exceeded 50 Gauss-Newton steps: '+json.dumps(trace[-5:]))
+
+
+def robust_window_weights(delta, descriptions, members):
+    robust = np.ones(len(delta))
+    for item, ids in zip(descriptions, members):
+        z = np.linalg.norm(delta[ids]/item['sigma_px'], axis=1)
+        point = 1/np.sqrt(1+(z/3)**2)
+        window = 1/np.sqrt(1+(float(np.median(z))/3)**2)
+        robust[ids] = np.sqrt(point*window)
+    return robust
 
 
 def fit(model, table, grid, initial=None, prepared=None):
@@ -538,13 +552,7 @@ def _fit(model, table, grid, initial=None, prepared=None):
         bounds = model.coefficient_bounds()
         coefficients, solver = damped_solve(fun, jac, coefficients, bounds, native=model.settings.coarse_translation)
         delta = assembly.difference(coefficients)/pitch
-        robust = np.ones(len(training))
-        for item, ids in zip(descriptions, members):
-            z = np.linalg.norm(delta[ids]/item['sigma_px'], axis=1)
-            # Both individual outliers and coherently wrong windows lose influence.
-            point = 1/np.sqrt(1+(z/3)**2)
-            window = 1/np.sqrt(1+(float(np.median(z))/3)**2)
-            robust[ids] = np.sqrt(point*window)
+        robust = robust_window_weights(delta, descriptions, members)
         updated = base*robust[:, None]
         change = float(np.max(abs(updated-current)/np.maximum(base, 1e-12)))
         history.append(dict(solver, iteration=iteration, minimum_window_weight=float(robust.min()),
@@ -743,6 +751,8 @@ def run(unroll, matches, observable, output, settings=GeometrySettings(), raw_ro
         if settings.relative_encoder_scale:
             report['relative_encoder_scale'] = model.serialize(coefficients)['relative_encoder_scale']
             report['gauge'] += '; local dx linear mode anchored; global scale is relative to fixed radius/lens priors'
+        if model.wall is not None:
+            report['wall_geometry'] = upstream['wall_geometry']
         (output/'report.json').write_text(json.dumps(report, indent=2)+'\n')
         provenance = stage_record('global_optimization', inputs+match_inputs+[observable_path], sorted(output.iterdir()),
                                   dict(settings=asdict(settings)))

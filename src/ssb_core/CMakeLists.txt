@@ -76,6 +76,7 @@ if(SSB_IMAGING)
   # Reconstruction uses CUDA directly; no OptiX scene or private geometry enters
   # this library. A small C ABI lets the installed Python tools pass NumPy tiles.
   add_library(ssb_unroll_cuda SHARED src/unroll_cuda.cu)
+  target_include_directories(ssb_unroll_cuda PRIVATE include)
   target_compile_options(ssb_unroll_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
   target_link_libraries(ssb_unroll_cuda PRIVATE CUDA::cudart)
   install(TARGETS ssb_unroll_cuda LIBRARY DESTINATION lib)

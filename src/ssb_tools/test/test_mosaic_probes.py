@@ -3,8 +3,26 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from ssb_tools.initial_unroll import MOSAIC_INVALID, coverage_runs
 from ssb_tools.surface_relief import SurfaceRelief
-from ssb_tools.validate_global_mosaic import relief_reference_positions
+from ssb_tools.validate_global_mosaic import relief_reference_positions, verify_stored_rows
+
+
+def test_stored_row_validation_detects_shifted_boundary_and_internal_change():
+    exact = np.array([[1, 1, 1, 2, 2, 2, 256, 300, 0], [0, 1, 1, 1, 1, 1, 1, 1, 0]], np.uint16)
+    runs = coverage_runs(exact, 10)
+    count = np.minimum(exact, 255).astype(np.uint8)
+    values = np.where(count == 0, MOSAIC_INVALID, 123).astype(np.uint16)
+    verify_stored_rows(values, count, runs, 10)
+
+    for pixel, wrong_count in [((0, 2), 2), ((0, 1), 4), ((0, 6), 254), ((1, 4), 0)]:
+        wrong = count.copy()
+        wrong[pixel] = wrong_count
+        with pytest.raises(ValueError, match='image/count/run disagree'):
+            verify_stored_rows(values, wrong, runs, 10)
+    values[1, 0] = 123
+    with pytest.raises(ValueError, match='image/count/run disagree'):
+        verify_stored_rows(values, count, runs, 10)
 
 
 @pytest.mark.parametrize('direction', ['x', 'q'])

@@ -89,6 +89,66 @@ class SurfaceRelief:
         return cls(patches, maximum)
 
 
+class LayeredSurfaceRelief:
+    """Give the earliest observed stereo estimate priority at each wall point."""
+    def __init__(self, layers):
+        self.layers = tuple(layers)
+        if not self.layers:
+            raise ValueError('at least one shared depth layer is required')
+        self.bounds = tuple(np.asarray([
+            (x, x+(p['depth'].shape[1]-1)*dx, q, q+(p['depth'].shape[0]-1)*dq)
+            for p in layer.patches for x, q, dx, dq in [p['grid']]
+        ]).reshape(-1, 4) for layer in self.layers)
+
+    def _combine(self, products):
+        depth = next(products)
+        while True:
+            missing = depth == 0.
+            if not missing.any():
+                break
+            measured = next(products, None)
+            if measured is None:
+                break
+            depth[missing] = measured[missing]
+        return depth
+
+    def depth(self, x, q):
+        x, q = np.asarray(x), np.asarray(q)
+        if (x.ndim == q.ndim == 2 and x.shape[0] == q.shape[1] == 1 and x.size and q.size and
+                np.all(np.diff(x[0]) >= 0.) and np.all(np.diff(q[:, 0]) >= 0.)):
+            return self._combine(self._depth_tile(layer, bounds, x[0], q[:, 0])
+                                 for layer, bounds in zip(self.layers, self.bounds))
+        return self._combine(layer.depth(x, q) for layer in self.layers)
+
+    @staticmethod
+    def _depth_tile(layer, bounds, x, q):
+        """Intersect each patch with native tile axes before computing its bilinear values."""
+        x0, x1, q0, q1 = bounds.T
+        active = np.flatnonzero((x0 <= x[-1]+1e-12) & (x1 >= x[0]-1e-12) &
+                                (q0 <= q[-1]+1e-12) & (q1 >= q[0]-1e-12))
+        total = np.zeros((len(q), len(x)))
+        if not len(active):
+            return total
+        weight = np.zeros_like(total)
+        for i in active:
+            patch = layer.patches[i]
+            data = patch['depth']
+            x_start, q_start, dx, dq = patch['grid']
+            x_pad, q_pad = dx*1e-8+1e-12, dq*1e-8+1e-12
+            xa, xb = np.searchsorted(x, x0[i]-x_pad), np.searchsorted(x, x1[i]+x_pad, side='right')
+            qa, qb = np.searchsorted(q, q0[i]-q_pad), np.searchsorted(q, q1[i]+q_pad, side='right')
+            u, v = np.broadcast_arrays((x[None, xa:xb]-x_start)/dx, (q[qa:qb, None]-q_start)/dq)
+            nx, nq = data.shape[1]-1, data.shape[0]-1
+            inside = (u >= -1e-8) & (u <= nx+1e-8) & (v >= -1e-8) & (v <= nq+1e-8)
+            if inside.any():
+                region = np.s_[qa:qb, xa:xb]
+                patch_total, patch_weight = total[region], weight[region]
+                patch_total[inside] += map_coordinates(
+                    data, [np.clip(v[inside], 0, nq), np.clip(u[inside], 0, nx)], order=1, prefilter=False)
+                patch_weight[inside] += 1
+        return np.divide(total, weight, out=total, where=weight > 0)
+
+
 def stereo_flow(a, b):
     engine = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     engine.setFinestScale(0)
@@ -112,6 +172,8 @@ def run(unroll, trajectory, output, raw_root=None, settings=ReliefSettings()):
     sampler, upstream, inputs = verified_bands(unroll, raw_root)
     try:
         model, coefficients, original, trajectory_inputs = load_global(trajectory, sampler, upstream, unroll)
+        if model.wall is not None:
+            raise ValueError('the straight-wall stereo depth estimator does not support curved bands')
         if model.relief is not None:
             raise ValueError('relief must be estimated once from the original optimized trajectory')
         grid = upstream['grid']; dx = grid['dx_m']; dq = grid['dq_m']*settings.angular_stride

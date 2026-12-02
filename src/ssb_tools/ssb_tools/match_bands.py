@@ -1,5 +1,6 @@
 """D2: verified public D1 bands -> image correspondences, no pose truth."""
 import argparse
+import atexit
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
@@ -15,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from .band_matching import MatchSettings, match_window
 from .matching_structures import STRUCTURE_MODEL, LK_STRUCTURE_RADIUS
-from .initial_unroll import load_bands, display
+from .initial_unroll import CurveBandSampler, load_bands, display
 from . import public_audit
 from .parallel_budget import resolve_workers
 from .public_capture import confined_file
@@ -90,6 +91,7 @@ def plan_windows(sampler, grid, spacing_m, height, max_width, settings, halo_m=.
                          f'image work remains bounded by {WINDOW_BUDGET}-window resource budget')
     usable = sampler.output_offsets[sampler.geometry_valid]
     windows = []; image_windows = 0
+    curved = isinstance(sampler, CurveBandSampler)
     for band in range(len(sampler.segments)-1):
         if sampler.segments[band+1] != sampler.segments[band]+1: continue
         for centre in np.arange(lower+half+dq, upper-half-dq, spacing_m):
@@ -97,6 +99,12 @@ def plan_windows(sampler, grid, spacing_m, height, max_width, settings, halo_m=.
             angles = (centre+(np.arange(height)-(height-1)/2)*dq)/radius
             ranges = []
             for k in item['bands']:
+                if curved:
+                    interval = curved_window_range(sampler, k, angles)
+                    if interval is None:
+                        break
+                    ranges.append(interval)
+                    continue
                 lo, hi, _, supported = sampler.row_sources(k, angles)
                 if not supported.all(): break
                 axes = sampler.projection['x_axis_m'][np.r_[lo, hi]]
@@ -121,26 +129,53 @@ def plan_windows(sampler, grid, spacing_m, height, max_width, settings, halo_m=.
     return windows
 
 
-def sample_window(sampler, grid, window):
+def curved_window_range(sampler, band, angles):
+    """Propose a working rectangle using actual curved detector support.
+
+    Sampling the planned image still checks every pixel and the native validity masks.
+    """
+    station = np.linspace(*sampler.band_x[band], 193)
+    theta = angles[np.linspace(0, len(angles) - 1, 9, dtype=int)]
+    _, _, _, supported, lo, hi = sampler.source_pixels(band, station[None, :], theta[:, None])
+    usable = sampler.output_offsets[sampler.geometry_valid]
+    edge0 = max(usable[0], sampler.offsets[0])
+    edge1 = min(usable[-1], sampler.offsets[-1])
+    valid = (supported & (lo >= edge0) & (lo <= edge1) & (hi >= edge0) & (hi <= edge1)).all(axis=0)
+    indices = np.flatnonzero(valid)
+    if len(indices) == 0:
+        return None
+    run = max(np.split(indices, np.flatnonzero(np.diff(indices) != 1) + 1), key=len)
+    return float(station[run[0]]), float(station[run[-1]])
+
+
+def sample_window(sampler, grid, window, accelerator=None):
     height, width = window['shape']
     xs = window['x_first_m']+np.arange(width)*grid['dx_m']
     qs = window['q_first_m']+np.arange(height)*grid['dq_m']
+    if accelerator is not None:
+        arrays = [accelerator.tile(qs/grid['radius_m'], xs, [band]) for band in window['bands']]
+        return [(values, coverage != 0) for values, coverage, _ in arrays]
     arrays = [sampler.sample(band, qs/grid['radius_m'], xs)[:2] for band in window['bands']]
     return arrays
 
 
 def native_sources(sampler, band, x, q, radius):
-    lo, hi, weight, supported = sampler.row_sources(band, q/radius)
+    if isinstance(sampler, CurveBandSampler):
+        lo, hi, weight, supported, d0, d1 = sampler.source_pixels(band, x, q/radius)
+    else:
+        lo, hi, weight, supported = sampler.row_sources(band, q/radius)
+        d0, d1 = (x - sampler.projection['x_axis_m'][ids] for ids in (lo, hi))
     if not supported.all(): raise ValueError('match extends outside supported exposure rows')
     return dict(lower_sequence=sampler.projection['sequence'][lo],
         upper_sequence=sampler.projection['sequence'][hi], angular_weight=weight,
-        lower_column=np.interp(x-sampler.projection['x_axis_m'][lo], sampler.offsets, sampler.columns),
-        upper_column=np.interp(x-sampler.projection['x_axis_m'][hi], sampler.offsets, sampler.columns))
+        lower_column=np.interp(d0, sampler.offsets, sampler.columns),
+        upper_column=np.interp(d1, sampler.offsets, sampler.columns))
 
 
-def match_one(sampler, grid, window, settings):
+def match_one(sampler, grid, window, settings, accelerator=None):
     """One planned window; identical in the parent and in worker processes."""
-    t = time.monotonic(); (a, ma), (b, mb) = sample_window(sampler, grid, window)
+    t = time.monotonic()
+    (a, ma), (b, mb) = sample_window(sampler, grid, window, accelerator)
     sampling_s = time.monotonic()-t; t = time.monotonic()
     diagnostic, matches = match_window(a, b, ma, mb, min(grid['dx_m'], grid['dq_m']), settings)
     matching_s = time.monotonic()-t
@@ -152,38 +187,51 @@ def match_one(sampler, grid, window, settings):
 _WORKER = None
 _WORKER_AUDIT = None
 _WORKER_SOURCE = None
+_WORKER_RASTER = None
 
 
-def _start_worker(root, raw_root):
-    global _WORKER, _WORKER_AUDIT, _WORKER_SOURCE
+def _start_worker(root, raw_root, cuda_path=None):
+    global _WORKER, _WORKER_AUDIT, _WORKER_SOURCE, _WORKER_RASTER
     # Inherit the parent's public-input audit before any input is opened.
     _WORKER_AUDIT = public_audit.install_from_environment()
     cv2.setNumThreads(1)
-    _WORKER, _WORKER_SOURCE = None, (root, raw_root)
+    _WORKER, _WORKER_SOURCE, _WORKER_RASTER = None, (root, raw_root, cuda_path), None
 
 
 def _match_chunk(task):
-    global _WORKER
+    global _WORKER, _WORKER_RASTER
     # First task checks D1 inside the audit. A rejected input then propagates its
     # actual exception, rather than killing the initializer with BrokenProcessPool.
     if _WORKER is None:
-        _WORKER = verified_bands(*_WORKER_SOURCE, verify_raw=False)[0]
+        root, raw, cuda_path = _WORKER_SOURCE
+        _WORKER = verified_bands(root, raw, verify_raw=False)[0]
+        if cuda_path is not None:
+            from .unroll_cuda import CudaRaster
+            _WORKER_RASTER = CudaRaster(_WORKER, cuda_path)
+            atexit.register(_WORKER_RASTER.close)
     grid, settings, chunk = task
-    results = [match_one(_WORKER, grid, window, settings) for window in chunk]
+    results = [match_one(_WORKER, grid, window, settings, _WORKER_RASTER) for window in chunk]
     return results, dict(_WORKER_AUDIT) if _WORKER_AUDIT is not None else None
 
 
-def match_all(root, raw_root, sampler, grid, planned, settings, workers):
+def match_all(root, raw_root, sampler, grid, planned, settings, workers, cuda_path=None):
     """Results in plan order. Windows are independent and OpenCV runs single-threaded
     with a fixed RANSAC seed per window, so the worker count cannot change any output."""
     workers = min(workers, len(planned))
     if workers <= 1:
-        return [match_one(sampler, grid, window, settings) for window in planned], []
+        if cuda_path is None or not planned:
+            return [match_one(sampler, grid, window, settings) for window in planned], []
+        from .unroll_cuda import CudaRaster
+        accelerator = CudaRaster(sampler, cuda_path)
+        try:
+            return [match_one(sampler, grid, window, settings, accelerator) for window in planned], []
+        finally:
+            accelerator.close()
     # Contiguous chunks keep each worker on neighbouring bands and raw blocks.
     bounds = np.linspace(0, len(planned), 4*workers+1).round().astype(int)
     tasks = [(grid, settings, planned[a:b]) for a, b in zip(bounds[:-1], bounds[1:]) if b > a]
     with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context('spawn'),
-                             initializer=_start_worker, initargs=(str(root), raw_root)) as pool:
+                             initializer=_start_worker, initargs=(str(root), raw_root, cuda_path)) as pool:
         results, audits = [], {}
         for chunk, state in pool.map(_match_chunk, tasks):
             results.extend(chunk)
@@ -207,7 +255,7 @@ def pack_matches(sampler, grid, window, matches):
         # belongs to that row centre, not the requested grid angle. Preserve
         # the original coordinates for genuinely interpolated samples.
         snapped = sources['lower_sequence'] == sources['upper_sequence']
-        if np.any(snapped):
+        if np.any(snapped) and not isinstance(sampler, CurveBandSampler):
             q = q.copy()
             ids = np.searchsorted(sampler.projection['sequence'], sources['lower_sequence'][snapped])
             rows = sampler.projection[ids]
@@ -280,7 +328,7 @@ def write_review(sampler, grid, windows, table, output):
 
 
 def run(root, output, spacing_m=.2, height=512, max_width=1024, settings=MatchSettings(), halo_m=.25, raw_root=None,
-        workers=1, relative_encoder_scale=False):
+        workers=1, relative_encoder_scale=False, sampling_runtime=None):
     workers = resolve_workers(workers)
     started = time.monotonic(); sampler, upstream, inputs = verified_bands(root, raw_root)
     input_s = time.monotonic()-started; grid = upstream['grid']
@@ -295,7 +343,8 @@ def run(root, output, spacing_m=.2, height=512, max_width=1024, settings=MatchSe
     planned = [window for window in windows if window['status'] == 'planned']
     matching_start = time.monotonic()
     try:
-        results, worker_audits = match_all(root, raw_root, sampler, grid, planned, settings, workers)
+        cuda_path = sampling_runtime['path'] if sampling_runtime is not None else None
+        results, worker_audits = match_all(root, raw_root, sampler, grid, planned, settings, workers, cuda_path)
     finally:
         cv2.setNumThreads(previous_threads)
     for window, (diagnostic, part, sampled, matched) in zip(planned, results):
@@ -336,6 +385,11 @@ def run(root, output, spacing_m=.2, height=512, max_width=1024, settings=MatchSe
             matching_wall_s=matching_wall_s,
             timing_note='sampling_s/matching_s sum per-window times over all workers'))
     report['worker_audits'] = worker_audits
+    if sampling_runtime is not None:
+        report['sampling_backend'] = sampling_runtime
+    if isinstance(sampler, CurveBandSampler):
+        report['coordinate_convention'] = ('A nominal (s,q) to B nominal (s,q); native source rays use '
+                                           'the curved D1 projection, including nearest-row footprints')
     review_start = time.monotonic(); write_review(sampler, grid, windows, table, output)
     report['performance'].update(review_s=time.monotonic()-review_start,
         wall_s=time.monotonic()-started, peak_rss_bytes=peak_rss_bytes())
@@ -345,7 +399,7 @@ def run(root, output, spacing_m=.2, height=512, max_width=1024, settings=MatchSe
     (output/'report.json').write_text(json.dumps(report, indent=2)+'\n')
     provenance = stage_record('band_matching', inputs, sorted(output.iterdir()),
         dict(spacing_m=spacing_m, height=height, max_width=max_width, settings=asdict(settings),
-             halo_m=halo_m, opencv=cv2.__version__))
+             halo_m=halo_m, opencv=cv2.__version__, sampling_runtime=sampling_runtime))
     provenance['performance'] = dict(wall_s=time.monotonic()-started, peak_rss_bytes=peak_rss_bytes())
     (output/'provenance.json').write_text(json.dumps(provenance, indent=2)+'\n')
     return report

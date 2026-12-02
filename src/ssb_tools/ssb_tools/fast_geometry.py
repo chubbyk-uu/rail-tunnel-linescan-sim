@@ -170,8 +170,28 @@ class CudaJacobian(CpuJacobian):
             assembly.model.scale_reference_m, self.identity['allocation_budget_bytes'])
         if not self.handle:
             raise RuntimeError('CUDA public geometry: '+self.lib.ssb_ray_cuda_error().decode())
-        self.peak_bytes = self.lib.ssb_ray_cuda_bytes(self.handle)
         self.uploaded_coefficients = None
+        self.curved = assembly.model.wall is not None
+        try:
+            if self.curved:
+                from .curve_projection import cuda_alignment_table
+                table = cuda_alignment_table(assembly.model.wall.alignment)
+                bind = self.lib.ssb_ray_cuda_bind_curve
+                bind.argtypes, bind.restype = [ct.c_void_p, ct.c_void_p, ct.c_int], ct.c_int
+                self.check(bind(self.handle, pointer(table), len(table)))
+                self.identity = dict(self.identity, name='cuda_curved_analytic_rays', alignment_stations=len(table),
+                                     alignment_interpolation='cubic centres; exact heading and curvature')
+                if assembly.model.body_heading is not None:
+                    headings = [np.ascontiguousarray(rays.heading, np.float64) for rays in assembly.sides]
+                    bind_heading = self.lib.ssb_ray_cuda_bind_heading
+                    bind_heading.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_void_p]
+                    bind_heading.restype = ct.c_int
+                    self.check(bind_heading(self.handle, *map(pointer, headings)))
+                    self.identity['body_heading'] = 'device-resident absolute encoder heading by native exposure'
+            self.peak_bytes = self.lib.ssb_ray_cuda_bytes(self.handle)
+        except BaseException:
+            self.close()
+            raise
         resources = _scope.get()
         if resources is not None:
             resources.callback(self.close)
@@ -190,9 +210,10 @@ class CudaJacobian(CpuJacobian):
             raise RuntimeError('CUDA public geometry: '+self.lib.ssb_ray_cuda_error().decode())
 
     def describe(self):
+        diagnostic = (dict(name='numpy_curved_rays', geometry_precision='float64') if self.curved else backend()[1])
         return dict(self.identity, allocated_peak_bytes=self.peak_bytes,
                     spline_parameters='device resident fixed basis; upload coefficient vector only',
-                    host_diagnostic_backend=backend()[1])
+                    host_diagnostic_backend=diagnostic)
 
     def coefficients(self, coefficients):
         coefficients = np.ascontiguousarray(coefficients, np.float64)

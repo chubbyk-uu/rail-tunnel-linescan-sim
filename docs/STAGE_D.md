@@ -48,6 +48,52 @@ python3 -m ssb_tools.public_reconstruction \
 
 ## D1 输出与资源
 
+### S 弯反弯段开发验证
+
+40 m 归档的成图范围在采前协议中声明。核对公开线路文件与采前协议的哈希后，将线路和原有 ±120° 范围传给 D1。`--target-x` 只缩小本次输出网格。D1 保留能到达目标的完整记录圈，在局部截面中为每个像素反查原图行列，并分块一次采样。以下命令使用已保留的实采数据，输出目录需为新目录。
+
+```bash
+src=local_data/stage_b/s_curve_gui_full_20261201_144608
+out=local_data/stage_b/s_curve_reconstruction_NEW
+mkdir -p "$out"
+touch "$out/COLCON_IGNORE"
+python3 -m ssb_tools.initial_unroll --session "$src/capture" \
+  --calibration local_data/stage_b/s_curve_bevel_shading/calibration.json \
+  --alignment src/ssb_tools/config/s_curve_40m.yaml --wall-angles-deg -120 120 \
+  --target-x 19.8 20.2 --backend cuda --angular-tile-rows 256 --mosaic full \
+  --output "$out/d1" > "$out/d1.log" 2>&1
+python3 -m ssb_tools.public_reconstruction --unroll "$out/d1" \
+  --observable "$src/capture/config/observable_config.json" --root "$out/public" \
+  --spacing-m .1 --height 256 --max-q-shift-mm 10 --matching-halo-m .5 --cuda-matching \
+  --geometry-backend cuda --attitude-spacing-m .02 --slow-translation \
+  > "$out/public.log" 2>&1
+python3 -m ssb_tools.global_mosaic --unroll "$out/d1" --trajectory "$out/public/fit" \
+  --backend cuda --optimized-only --angular-tile-rows 256 --output "$out/mosaic" > "$out/mosaic.log" 2>&1
+python3 -m ssb_tools.validate_global_mosaic --unroll "$out/d1" --trajectory "$out/public/fit" \
+  --mosaic "$out/mosaic" --output "$out/mosaic_validation" > "$out/mosaic_validation.log" 2>&1
+```
+
+0.5 m 匹配缓冲使用已保留的原图行，使该窄 ROI 左侧的完整扫描圈与全图参考连通，输出仍为 19.8–20.2 m。`--cuda-matching` 复用 D1 的有界原图采样，特征匹配、拒绝规则及原图溯源继续由既有 D2 代码处理。D3 的弯道残差与解析雅可比由 CUDA 计算，CPU 保留稀疏求解、留出诊断和 NumPy 参考。CUDA 成图按分块反查原图，覆盖掩码和量化像素可由独立 CPU 路径复核。目前弯道使用固定名义编码器尺度、未融合成图。全长联合求解、共享深度和独立验收待完成，直道的独立几何评价入口会拒绝弯道结果。
+
+### S 弯跨计算段开发验证
+
+用同一套入口将 D1 目标改为 `--target-x 18 22 --mosaic none`，并在公开重建命令中增加 `--segment-cut-m 20 --segment-overlap-m .65`。每段保留完整扫描圈。每个 D2 匹配窗口只贡献一次残差，CUDA 按段计算残差和雅可比，再将各段正规方程汇入同一公开样条系数和坐标锚点。成图按半开列区间分配归属，原图支撑保留到段界外。`validate_global_mosaic` 额外回读段界两侧固定列的 CPU 参考值。
+
+对使用左右独立测距轮的 S 弯，可加 `--measuring-wheel-span-m 1.508 --max-irls 8`。轮距取名义车体尺寸，起始朝向取公开线路切向，之后用左右轮滚动距离差估计每条曝光的绝对车体朝向。D3 使用该朝向旋转相机支撑偏移和射线，继续独立求解固定轴偏角与横移。启用时公开暂存曝光时间和双轮编码器表，并校验与 D1 的输入身份；输出朝向表随分段轨迹做哈希核验。此选项目前只用于有切分的曲线重建。
+
+这套入口仍使用单次 D2 窗口规划。当前验证覆盖 4 m 实采数据和一个计算段界，结果与局限见 [路线图](ROADMAP.md#反弯过渡区的分段联合验证)。
+
+分段成图可显式传入 `global_mosaic --curved-relief DEPTH_DIR`。使用
+`curved_relief_estimate --reconstruction ROOT --auto-plan --output DEPTH_DIR`，按初始、双圈重叠、适应窗口、窄缺口的
+顺序生成计划和深度。复现已有计划时，也可按同一顺序传入四个 `--plan`。默认最多用六个 CPU 进程估深，GPU 负责原图
+采样，`--workers 1` 保留串行入口。成图核对估深报告、分段轨迹身份及四份深度数组的哈希。
+深度按顺序取首个正观测，无观测处维持名义截面。`validate_global_mosaic` 从成图溯源核对同一批深度，
+并在原有覆盖和段界检查之外增加有深度位置的 CPU 反采样。几何接缝误差仍由独立光学评价测量。
+大幅分段 CUDA 成图在有界显存中复用原图曝光和射线窗口，内核仍只使用原先选定的曝光行。超出单个窗口容量时，
+沿用有界的直接上传。40 m 实测配置使用 `--angular-tile-rows 128` 和 `--optimized-only`。
+
+### 直道 D1 产物
+
 `--mosaic none|roi|full` 默认 `none`，`roi` 另需 `--mosaic-x A B`。初始全图只供查看，D2/D3 不读它，最终全图从原图重新采样。
 
 | 文件 | 内容 |

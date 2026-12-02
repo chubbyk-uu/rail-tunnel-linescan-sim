@@ -34,6 +34,7 @@ def install(public, raw, reads=None, recorded=()):
     libraries.add(Path(sysconfig.get_path('stdlib')).resolve())
     code = Path(__file__).resolve().parent
     metrics = Path('/proc/self/status').resolve()
+    null_device = Path(os.devnull)
     state = dict(policy=POLICY, pid=os.getpid(), installed=True, data_reads=0,
                  runtime_reads=0, blocked_reads=0)
 
@@ -56,7 +57,7 @@ def install(public, raw, reads=None, recorded=()):
             if reads is not None:
                 reads.add(str(path))
             return
-        elif (path == metrics or any(path.is_relative_to(p) for p in libraries) or
+        elif (path in (metrics, null_device) or any(path.is_relative_to(p) for p in libraries) or
               (path.is_relative_to(code) and path.suffix in ('.py', '.pyc', '.so'))):
             state['runtime_reads'] += 1
             return

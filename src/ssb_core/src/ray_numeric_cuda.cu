@@ -20,6 +20,7 @@ struct Sources {
   const double* tangents[2];
   const double* weights[2];
   const double* corrections[2];
+  const double* headings[2];
 };
 
 struct Context {
@@ -29,6 +30,7 @@ struct Context {
   size_t bytes=0, budget;
   std::vector<void*> allocations;
   Sources sources{};
+  ssb::numeric::TubeAlignment tube{};
   int64_t* starts=nullptr;
   ssb::numeric::JacobianBlock* blocks=nullptr;
   int64_t* scale_positions=nullptr;
@@ -113,21 +115,28 @@ void Context::Parameters(const double* parameters) {
   parameters_valid=true;
 }
 
-__global__ void DifferenceKernel(int64_t count, int fields, double radius, double height,
-    Sources sources, double* output, int* error) {
+template <bool Curved>
+__global__ void DifferenceKernel(int64_t count, int fields, double radius, double height, Sources sources,
+                                 double* output, int* error, ssb::numeric::TubeAlignment tube) {
   const int64_t row=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-  if (row<count && !ssb::numeric::DifferenceRow(row,fields,radius,height,sources.axes,sources.phases,
-      sources.tangents,sources.weights,sources.corrections,output)) atomicExch(error,1);
+  if (row < count &&
+      !ssb::numeric::DifferenceRow<Curved>(row, fields, radius, height, sources.axes, sources.phases, sources.tangents,
+                                           sources.weights, sources.corrections, output, tube, sources.headings))
+    atomicExch(error, 1);
 }
 
-__global__ void JacobianKernel(int64_t count, int fields, double radius, double height,
-    Sources sources, const int64_t* starts, const ssb::numeric::JacobianBlock* blocks, int block_count,
-    const int64_t* scale_positions, const double* scale_derivative,
-    const double* current, const double* pitch, double* output, int* error) {
+template <bool Curved>
+__global__ void JacobianKernel(int64_t count, int fields, double radius, double height, Sources sources,
+                               const int64_t* starts, const ssb::numeric::JacobianBlock* blocks, int block_count,
+                               const int64_t* scale_positions, const double* scale_derivative, const double* current,
+                               const double* pitch, double* output, int* error, ssb::numeric::TubeAlignment tube) {
   const int64_t row=int64_t(blockIdx.x)*blockDim.x+threadIdx.x;
-  if (row<count && !ssb::numeric::JacobianRow(row,fields,radius,height,sources.axes,sources.phases,
-      sources.tangents,sources.weights,sources.corrections,starts,blocks,block_count,scale_positions,
-      scale_derivative,current,pitch,output)) atomicExch(error,1);
+  if (row < count &&
+      !ssb::numeric::JacobianRow<Curved>(row, fields, radius, height, sources.axes, sources.phases, sources.tangents,
+                                         sources.weights, sources.corrections, starts, blocks, block_count,
+                                         scale_positions, scale_derivative, current, pitch, output, tube,
+                                         sources.headings))
+    atomicExch(error, 1);
 }
 }
 
@@ -215,12 +224,57 @@ void* ssb_ray_cuda_create(int64_t count, int fields, double radius, double heigh
 void ssb_ray_cuda_destroy(void* handle) { delete static_cast<Context*>(handle); }
 size_t ssb_ray_cuda_bytes(void* handle) { return static_cast<Context*>(handle)->bytes; }
 
+int ssb_ray_cuda_bind_curve(void* handle, const ssb::numeric::TubeKnot* knots, int count) {
+  try {
+    if (!handle || !knots || count < 2 || count > 100000)
+      throw std::runtime_error("invalid public CUDA alignment table");
+    auto& c = *static_cast<Context*>(handle);
+    if (c.tube.size || c.parameters_valid || c.scale_index >= 0)
+      throw std::runtime_error("curve binding requires a fresh fixed-scale CUDA context");
+    for (int i = 0; i < count; ++i) {
+      const auto& k = knots[i];
+      if (!std::isfinite(k.station) || !std::isfinite(k.x) || !std::isfinite(k.y) || !std::isfinite(k.heading) ||
+          !std::isfinite(k.cosine) || !std::isfinite(k.sine) || !(std::fabs(k.curvature) * c.radius < .25) ||
+          (i && !(k.station > knots[i - 1].station && k.station - knots[i - 1].station <= .021)))
+        throw std::runtime_error("invalid nominal CUDA alignment knot");
+    }
+    c.tube = {c.Upload(knots, count), count, ssb::numeric::UniformTubeInverseStep(knots, count)};
+    return 0;
+  } catch (const std::exception& error) {
+    last_error = error.what();
+    return 1;
+  }
+}
+
+int ssb_ray_cuda_bind_heading(void* handle, const double* a, const double* b) {
+  try {
+    if (!handle || !a || !b) throw std::runtime_error("missing public CUDA encoder headings");
+    auto& c = *static_cast<Context*>(handle);
+    if (!c.tube.size || c.parameters_valid || c.sources.headings[0])
+      throw std::runtime_error("encoder heading requires a freshly bound CUDA alignment");
+    for (int64_t i = 0; i < 4 * c.count; ++i)
+      if (!std::isfinite(a[i]) || !std::isfinite(b[i]))
+        throw std::runtime_error("invalid public CUDA encoder heading");
+    c.sources.headings[0] = c.Upload(a, 4 * c.count);
+    c.sources.headings[1] = c.Upload(b, 4 * c.count);
+    return 0;
+  } catch (const std::exception& error) {
+    last_error = error.what();
+    return 1;
+  }
+}
+
 int ssb_ray_cuda_difference(void* handle, const double* coefficients, double* output) {
   try {
     if (!handle || !output) throw std::runtime_error("missing CUDA ray output");
     auto& c=*static_cast<Context*>(handle);
     c.Parameters(coefficients);
-    DifferenceKernel<<<(c.count+127)/128,128>>>(c.count,c.fields,c.radius,c.height,c.sources,c.difference,c.error);
+    if (c.tube.size)
+      DifferenceKernel<true><<<(c.count + 127) / 128, 128>>>(c.count, c.fields, c.radius, c.height, c.sources,
+                                                             c.difference, c.error, c.tube);
+    else
+      DifferenceKernel<false>
+          <<<(c.count + 127) / 128, 128>>>(c.count, c.fields, c.radius, c.height, c.sources, c.difference, c.error, {});
     c.Finish();
     Check(cudaMemcpy(output,c.difference,c.count*2*sizeof(double),cudaMemcpyDeviceToHost));
     return 0;
@@ -236,8 +290,14 @@ int ssb_ray_cuda_jacobian(void* handle, const double* coefficients,
     c.Parameters(coefficients);
     Check(cudaMemcpy(c.current,current,c.count*2*sizeof(double),cudaMemcpyHostToDevice));
     Check(cudaMemcpy(c.pitch,pitch,2*sizeof(double),cudaMemcpyHostToDevice));
-    JacobianKernel<<<(c.count+127)/128,128>>>(c.count,c.fields,c.radius,c.height,c.sources,c.starts,c.blocks,
-        c.block_count,c.scale_positions,c.scale_derivative,c.current,c.pitch,c.jacobian,c.error);
+    if (c.tube.size)
+      JacobianKernel<true><<<(c.count + 127) / 128, 128>>>(
+          c.count, c.fields, c.radius, c.height, c.sources, c.starts, c.blocks, c.block_count, c.scale_positions,
+          c.scale_derivative, c.current, c.pitch, c.jacobian, c.error, c.tube);
+    else
+      JacobianKernel<false><<<(c.count + 127) / 128, 128>>>(
+          c.count, c.fields, c.radius, c.height, c.sources, c.starts, c.blocks, c.block_count, c.scale_positions,
+          c.scale_derivative, c.current, c.pitch, c.jacobian, c.error, {});
     c.Finish();
     Check(cudaMemcpy(output,c.jacobian,c.nnz*2*sizeof(double),cudaMemcpyDeviceToHost));
     return 0;

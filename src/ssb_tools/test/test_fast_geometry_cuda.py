@@ -13,6 +13,51 @@ from test_global_optimization import synthetic_matches
 pytestmark = pytest.mark.requires_cuda  # every test here loads libssb_ray_cuda
 
 
+@pytest.mark.parametrize('measured_heading', [False, True])
+def test_curved_cuda_residuals_and_jacobian_match_numpy_across_reversal(measured_heading):
+    from ssb_tools.global_geometry import reconstruction_settings
+    from ssb_tools.initial_unroll import PROJECTION, make_sampler
+    from ssb_tools.match_bands import MATCH, native_sources
+
+    radius, height = 2.75, 1.715
+    phase = np.linspace(-1.2, 1.2, 241)
+    projection = np.zeros(2 * len(phase), PROJECTION)
+    projection['sequence'] = projection['lattice_row'] = np.arange(len(projection))
+    projection['segment'][len(phase):] = 1
+    projection['theta_rad'] = np.tile(phase, 2) + 2 * np.pi * projection['segment']
+    projection['x_axis_m'] = .15 * np.tile(phase, 2) - .08 + .16 * projection['segment']
+    offsets = np.linspace(-.42, .42, 65)
+    knots = [[-3, .03], [-1, .03], [1, -.03], [3, -.03]]
+    sampler = make_sampler(projection, np.ones((len(projection), len(offsets)), np.float32),
+                           offsets, offsets, np.ones(len(offsets), bool), .0101,
+                           dict(curvature_knots=knots, radius_m=radius))
+    table = np.zeros(51, MATCH)
+    for side, band in [('a', 0), ('b', 1)]:
+        x = np.linspace(-.057, .081, len(table)) + .003 * band
+        q = np.linspace(-2.3, 2.3, len(table)) - .002 * band
+        table['x_'+side+'_m'], table['q_'+side+'_m'], table['band_'+side] = x, q, band
+        for name, value in native_sources(sampler, band, x, q, radius).items():
+            table[side+'_'+name] = value
+    settings = reconstruction_settings(attitude_spacing_m=.03, slow_translation=True, geometry_backend='numpy')
+    heading = None
+    if measured_heading:
+        axis = projection['x_axis_m']
+        heading = sampler.wall.alignment.frame(axis)[1] + .006 * np.tanh(8 * axis)
+    models = [Trajectory(sampler, radius, height, replace(settings, geometry_backend=backend), body_heading=heading)
+              for backend in ('numpy', 'cuda')]
+    c = np.sin(np.arange(models[0].size) + .3) * 1.1
+    weights, pitch = np.ones((len(table), 2)), np.array([.0002, .0002])
+    with numeric_scope():
+        cpu, gpu = [FixedJacobian(*(model.native_side(table, side) for side in ('a', 'b')), regularizer(model))
+                    for model in models]
+        assert gpu.numeric.describe()['name'] == 'cuda_curved_analytic_rays'
+        np.testing.assert_allclose(gpu.difference(c), cpu.difference(c), rtol=0, atol=2e-11)
+        expected = cpu(c, weights, pitch).toarray()
+        actual = gpu(c, weights, pitch).toarray()
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-7)
+        np.testing.assert_array_equal(gpu(c, weights, pitch).toarray(), actual)
+
+
 @pytest.mark.parametrize('relative', [False, True])
 @pytest.mark.parametrize('translation', [False, 'heave', 'fixed', 'yaw'])
 def test_cuda_fused_geometry_matches_independent_sparse_chain_and_cpu(relative, translation):

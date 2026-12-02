@@ -11,7 +11,7 @@ from PIL import Image
 from .reconstruction_support import correction_reach_m
 from .global_resample import load_global, corrected_tile
 from .initial_unroll import (rasterize, preview_sample, release_pages, display,
-                             MOSAIC_INVALID, MOSAIC_SCALE)
+                             MOSAIC_INVALID, MOSAIC_SCALE, TILE_PIXELS)
 from .match_bands import verified_bands
 from .provenance import stage_record
 from .stage_b_scene import peak_rss_bytes
@@ -58,10 +58,11 @@ def write_preview(output, cover_min, stride):
 
 
 def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=True,
-        angular_tile_rows=32, tile_columns=8192, fusion=None):
+        angular_tile_rows=32, tile_columns=8192, fusion=None, *, curved_relief=None):
     started = time.monotonic()
     output = Path(output).resolve()
-    if any(output.is_relative_to(Path(p).resolve()) for p in (unroll, trajectory)):
+    input_roots = (unroll, trajectory) if curved_relief is None else (unroll, trajectory, curved_relief)
+    if any(output.is_relative_to(Path(p).resolve()) for p in input_roots):
         raise ValueError('mosaic output must be separate from inputs')
     if backend not in ('cuda', 'cpu'):
         raise ValueError('explicit cpu or cuda backend required')
@@ -69,10 +70,25 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
             not isinstance(tile_columns, int) or tile_columns < 1):
         raise ValueError('positive mosaic tile dimensions required')
     sampler, upstream, inputs = verified_bands(unroll, raw_root)
-    accelerator = nominal = None
+    accelerator = nominal = shared = None
+    segments = None
     try:
-        model, coefficients, _, trajectory_inputs = load_global(trajectory, sampler, upstream, unroll)
-        grid = upstream['grid']; nq, nx = grid['shape']
+        segmented = (Path(trajectory)/'segments.json').is_file()
+        grid = upstream['grid']
+        if curved_relief is not None and not segmented:
+            raise ValueError('curved relief requires a segmented trajectory')
+        if segmented:
+            from .segmented_reconstruction import SegmentedRaster, load
+            segments, trajectory_inputs = load(trajectory, sampler, upstream, unroll)
+            if curved_relief is not None:
+                from .curved_relief_product import load as load_relief
+                shared, depth_inputs = load_relief(curved_relief, Path(trajectory).resolve()/'provenance.json')
+                trajectory_inputs.extend(depth_inputs)
+        else:
+            model, coefficients, _, trajectory_inputs = load_global(trajectory, sampler, upstream, unroll)
+        if (segmented or model.wall is not None) and fusion is not None:
+            raise ValueError('curved global mosaics currently require the unblended baseline')
+        nq, nx = grid['shape']
         output.parent.mkdir(parents=True, exist_ok=True)
         required = nq*nx*3*(2 if comparison else 1)
         if shutil.disk_usage(output.parent).free < required*1.1:
@@ -80,7 +96,12 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
         # Fail before creating output if CUDA is unavailable or the trajectory is invalid.
         if fusion is not None and comparison:
             raise ValueError('fusion requires optimized-only; preserve a separate unblended baseline')
-        if backend == 'cuda':
+        if segmented:
+            accelerator = SegmentedRaster(segments, grid, backend, shared_relief=shared)
+            if backend == 'cuda' and comparison:
+                from .unroll_cuda import CudaRaster
+                nominal = CudaRaster(sampler)
+        elif backend == 'cuda':
             from .global_cuda import GlobalCudaRaster
             from .unroll_cuda import CudaRaster
             accelerator = GlobalCudaRaster(model, coefficients, fusion)
@@ -94,12 +115,19 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
                 accelerator = CpuFusionRaster(model, coefficients, fusion)
         output.mkdir(exist_ok=False)
         stride = max(1, math.ceil(max(nq, nx)/1800))
+        band_pixels = 1 << 24
+        if segmented and backend == 'cuda':
+            tile_height = min(angular_tile_rows, TILE_PIXELS//min(nx, tile_columns))
+            # Keep one requested GPU tile intact on wide grids when it fits in
+            # the bounded row accumulator, instead of chopping it into shorter rows.
+            if band_pixels < nx*tile_height <= 1 << 25:
+                band_pixels = nx*tile_height
         products = {}
         for name, engine in ([('nominal', nominal)] if comparison else [])+[('optimized', accelerator)]:
             phase = time.monotonic()
             folder = output/name; folder.mkdir()
             stats, cover = rasterize(sampler, grid, folder, angular_tile_rows, engine,
-                                     (0, nx), tile_columns, preview_stride=stride)
+                                     (0, nx), tile_columns, band_pixels=band_pixels, preview_stride=stride)
             write_preview(folder, cover, stride)
             products[name] = dict(coverage=stats, wall_s=time.monotonic()-phase,
                                   backend=engine.describe() if engine else dict(name='cpu', geometry_precision='float64'))
@@ -118,10 +146,15 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
             coverage_gate=dict(status='pass' if not covered['missing_pixels'] else 'fail',
                                requirement='all declared grid pixels have at least one valid native observation'),
             inputs='public raw rows, encoders, measured optical calibration, image-fitted trajectory and declared shared depth only',
-            surface_relief=model.relief is not None,
+            surface_relief=shared is not None if segmented else model.relief is not None,
             limitations=['coverage does not certify geometric accuracy', 'nominal surface coordinates; no actual poses or optical mesh',
                          'no seam fusion, inpainting, sharpening or contrast adjustment', 'noise robustness requires independent capture evidence'],
             performance=dict(wall_s=time.monotonic()-started, peak_rss_bytes=peak_rss_bytes()))
+        if segmented:
+            report['segmented'] = dict(column_ranges=[list(s.columns) for s in segments],
+                                       ownership='ordered half-open output column ranges; no image blending')
+            if curved_relief is not None:
+                report['segmented']['curved_relief'] = str(Path(curved_relief).resolve())
         if fusion is not None:
             report['fusion'] = fusion
             report['limitations'][2] = 'bounded gains and narrow feather only; no inpainting, sharpening or spatial contrast adjustment'
@@ -151,6 +184,9 @@ def run(unroll, trajectory, output, raw_root=None, backend='cuda', comparison=Tr
             nominal.close()
         if accelerator is not None:
             accelerator.close()
+        elif segments is not None:
+            for segment in segments:
+                segment.model.sampler.native.close()
         if hasattr(sampler.native, 'close'):
             sampler.native.close()
 
@@ -161,11 +197,12 @@ def main():
     p.add_argument('--output', required=True); p.add_argument('--raw')
     p.add_argument('--backend', choices=('cuda', 'cpu'), default='cuda')
     p.add_argument('--optimized-only', action='store_true')
+    p.add_argument('--curved-relief', help='audited four-layer curved stereo estimate directory')
     p.add_argument('--angular-tile-rows', type=int, default=32)
     p.add_argument('--tile-columns', type=int, default=8192)
     args = p.parse_args()
     report = run(args.unroll, args.trajectory, args.output, args.raw, args.backend,
-                 not args.optimized_only, args.angular_tile_rows, args.tile_columns)
+                 not args.optimized_only, args.angular_tile_rows, args.tile_columns, curved_relief=args.curved_relief)
     print(json.dumps({k: report[k] for k in ('status', 'products', 'performance')}))
     raise SystemExit(0 if report['coverage_gate']['status'] == 'pass' else 1)
 

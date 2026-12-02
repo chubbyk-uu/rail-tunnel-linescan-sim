@@ -6,6 +6,7 @@ hash-checked raw blocks are staged; truth, scene, world and evaluation files are
 never staged, and Python opens of them fail in this process and its D2 workers.
 """
 import argparse
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ D1_PRODUCTS = ('report.json', 'provenance.json', 'bands.json', 'projection.npy',
                'native_source.json')
 
 
-def stage(unroll, observable, public, raw_root=None):
+def stage(unroll, observable, public, raw_root=None, encoder_heading=False):
     d1, config, raw = public/'d1', public/'config', public/'raw'
     for path in (d1, config, raw):
         path.mkdir(parents=True)
@@ -34,6 +35,18 @@ def stage(unroll, observable, public, raw_root=None):
     shutil.copyfile(observable, config/'observable_config.json')
     source = read_json(d1/'native_source.json')
     source_raw = Path(raw_root) if raw_root else Path(source['session_root'])/'raw'
+    if encoder_heading:
+        from .encoder_heading import metadata_files
+        provenance = read_json(d1/'provenance.json')
+        manifests = [digest for path, digest in provenance['inputs'].items()
+                     if Path(path).as_posix().endswith('/metadata/manifest.json')]
+        if len(manifests) != 1:
+            raise ValueError('D1 must identify one public encoder metadata manifest')
+        manifest, files = metadata_files(Path(observable).resolve().parent.parent/'metadata', manifests[0])
+        metadata = public/'metadata'
+        metadata.mkdir()
+        for path in [manifest, *(path for path, _ in files)]:
+            shutil.copyfile(path, metadata/path.name)
     for block in source['blocks']:
         path = source_raw/block['file']
         if not path.resolve().is_relative_to(source_raw.resolve()) or sha256_file(path) != block['sha256']:
@@ -48,7 +61,8 @@ def stage(unroll, observable, public, raw_root=None):
 
 def run(unroll, observable, root, raw_root=None, workers=None, spacing_m=.2,
         settings=GeometrySettings(attitude_spacing_m=.02, observed_knots=True), height=512, max_q_shift_mm=None,
-        surface_relief=False):
+        surface_relief=False, matching_halo_m=.25, cuda_matching=False, segment_cuts=(), segment_overlap_m=.65,
+        measuring_wheel_span_m=None):
     started = time.monotonic()
     workers = resolve_workers(workers)
     root = Path(root).resolve()
@@ -56,6 +70,10 @@ def run(unroll, observable, root, raw_root=None, workers=None, spacing_m=.2,
     pose = root/'pose' if surface_relief else fit
     if type(surface_relief) is not bool:
         raise ValueError('surface_relief must be Boolean')
+    if segment_cuts and surface_relief:
+        raise ValueError('segmented shared depth is not supported yet')
+    if measuring_wheel_span_m is not None and not segment_cuts:
+        raise ValueError('encoder heading requires segmented curved reconstruction')
     if any(p.exists() for p in (record, matches, fit, pose)):
         raise ValueError('public reconstruction outputs must be fresh')
     if public_audit.private(root):
@@ -71,15 +89,26 @@ def run(unroll, observable, root, raw_root=None, workers=None, spacing_m=.2,
         if settings.geometry_backend == 'cuda':
             from .fast_geometry import cuda_backend
             cuda_backend()
-    d1, config, raw, blocks = stage(unroll, observable, record/'public', raw_root)
+    sampling_runtime = None
+    if cuda_matching:
+        from .unroll_cuda import cuda_library_path
+        path = cuda_library_path()
+        sampling_runtime = dict(name='cuda', path=str(path), sha256=sha256_file(path))
+    d1, config, raw, blocks = stage(unroll, observable, record/'public', raw_root, measuring_wheel_span_m is not None)
     staged_s = time.monotonic()-started
     reads = set()
     audit = public_audit.install(record/'public', raw, reads, recorded=[matches, fit, pose])
-    d2 = match(d1, matches, spacing_m, height, 1024, MatchSettings(max_q_shift_mm=max_q_shift_mm), .25, raw, workers,
-               relative_encoder_scale=settings.relative_encoder_scale)
+    d2 = match(d1, matches, spacing_m, height, 1024, MatchSettings(max_q_shift_mm=max_q_shift_mm),
+               matching_halo_m, raw, workers,
+               relative_encoder_scale=settings.relative_encoder_scale, sampling_runtime=sampling_runtime)
     if d2['status'] == 'unmeasurable':
         raise ValueError('D2 found no usable matches')
-    d3 = optimize(d1, matches, config, pose, settings, raw)
+    if segment_cuts:
+        from .segmented_reconstruction import optimize as optimize_segments
+        d3 = optimize_segments(d1, matches, config, pose, settings, raw, segment_cuts, segment_overlap_m,
+                               measuring_wheel_span_m)
+    else:
+        d3 = optimize(d1, matches, config, pose, settings, raw)
     if surface_relief:
         from .surface_relief import run as estimate_relief
         d3 = estimate_relief(d1, pose, fit, raw)
@@ -116,13 +145,24 @@ def main():
     parser.add_argument('--spacing-m', type=float, default=.2)
     parser.add_argument('--height', type=int, default=512, help='matching window height; 256 with 0.1 m spacing keeps angular gaps')
     parser.add_argument('--max-q-shift-mm', type=float, help='explicit circumferential search prior; otherwise inherits 40 mm axial prior')
+    parser.add_argument('--matching-halo-m', type=float, default=.25, help='public source buffer for ROI matching')
+    parser.add_argument('--cuda-matching', action='store_true', help='sample D2 windows with the CUDA native raster')
+    parser.add_argument('--segment-cut-m', type=float, action='append', default=[], help='output cut in station metres')
+    parser.add_argument('--segment-overlap-m', type=float, default=.65,
+                        help='native support beyond each output segment')
+    parser.add_argument('--measuring-wheel-span-m', type=float, help='enable curved body heading from both encoders')
+    parser.add_argument('--max-irls', type=int, help='maximum robust-weight passes for the pose fit')
     add_reconstruction_arguments(parser)
     parser.add_argument('--surface-relief', action='store_true', help='estimate shared radial depth from public stereo images after the pose fit')
     parser.add_argument('--strict', action='store_true', help='exit nonzero if the pose image-consistency gate is not pass')
     args = parser.parse_args()
+    settings = settings_from_arguments(args)
+    if args.max_irls is not None:
+        settings = replace(settings, max_irls=args.max_irls)
     report = run(args.unroll, args.observable, args.root, args.raw, args.workers, args.spacing_m,
-                 settings_from_arguments(args), args.height, args.max_q_shift_mm,
-                 args.surface_relief)
+                 settings, args.height, args.max_q_shift_mm,
+                 args.surface_relief, args.matching_halo_m, args.cuda_matching,
+                 args.segment_cut_m, args.segment_overlap_m, args.measuring_wheel_span_m)
     print(json.dumps({k: report[k] for k in ('status', 'audit_status', 'quality_status', 'public_raw_blocks', 'd2', 'd3', 'performance')}))
     if args.strict and report['quality_status'] != 'pass': raise SystemExit(1)
 

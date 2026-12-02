@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import numpy as np
+import pytest
 
 from ssb_tools.native_rows import NativeRows
 from ssb_tools.session import sha256_file
@@ -107,3 +108,23 @@ def test_public_results_own_memory_after_eviction_and_close(tmp_path):
     native.close()
     for array in (raw, corrected, gathered):
         np.testing.assert_array_equal(array, pixels[[0]])
+
+
+def test_raw_range_preserves_gaps_order_and_ownership(tmp_path):
+    blocks = []
+    pixels = np.arange(32, dtype=np.uint8).reshape(16, 2)
+    for first in (0, 8):
+        path = tmp_path / f'block_{first}.u8'
+        path.write_bytes(pixels[first:first + 8].tobytes())
+        blocks.append(dict(file=path.name, first_sequence=first, rows=8, sha256=sha256_file(path)))
+    flat = dict(offset=[0., 0.], gain=[1., 1.], valid=[True, True])
+    selected = np.array([0, 1, 2, 4, 3, 7, 8, 9, 11, 12, 12, 5, 15])
+    native = NativeRows(tmp_path, blocks, selected, 2, flat, max_open_blocks=1)
+    actual = native.raw_range(1, 12)
+    assert len(native.maps) == 1
+    native.close()
+    assert actual.flags.owndata
+    np.testing.assert_array_equal(actual, pixels[selected[1:12]])
+    assert native.raw_range(5, 5).shape == (0, 2)
+    with pytest.raises(ValueError, match='outside the projection'):
+        native.raw_range(0, len(selected) + 1)

@@ -62,6 +62,10 @@ def load_global(root, sampler, upstream, d1_root):
         raise ValueError('unsupported global trajectory geometry')
     model = Trajectory(sampler, record['radius_m'], record['support_height_m'],
                        settings, record['knots'])
+    geometry = upstream.get('wall_geometry')
+    if model.wall is not None and (report.get('wall_geometry') != geometry or
+                                  record.get('curvature_knots') != geometry['curvature_knots']):
+        raise ValueError('trajectory belongs to a different nominal curved alignment')
     if 'surface_relief' in report:
         from .surface_relief import ReliefSettings, SurfaceRelief
         if report['surface_relief'].get('schema') != 'ssb.stereo_radial_relief.v1':
@@ -124,13 +128,17 @@ def inverse_points(model, coefficients, band, x, q, use_relief=True):
 def native_points(sampler, band, x, q, radius):
     """Pointwise equivalent of BandSampler.sample; at most 2048 native rows per gather."""
     x, q = np.broadcast_arrays(x, q)
-    lo, hi, angular, supported = sampler.row_sources(band, q.ravel()/radius)
+    if getattr(sampler, 'wall', None) is None:
+        lo, hi, angular, supported = sampler.row_sources(band, q.ravel()/radius)
+        offsets = tuple(x.ravel() - sampler.projection['x_axis_m'][ids] for ids in (lo, hi))
+    else:
+        lo, hi, angular, supported, d0, d1 = sampler.source_pixels(band, x.ravel(), q.ravel()/radius)
+        offsets = (d0, d1)
     values = np.full(x.size, np.nan, np.float32)
     valid = np.zeros(x.size, bool); score = np.full(x.size, -np.inf, np.float32)
     columns = []
     along_values = []; along_valid = []
-    for ids in (lo, hi):
-        delta = x.ravel()-sampler.projection['x_axis_m'][ids]
+    for ids, delta in zip((lo, hi), offsets):
         u = np.interp(delta, sampler.offsets, sampler.columns)
         left = np.floor(u).astype(np.int32); right = np.minimum(left+1, len(sampler.offsets)-1)
         weight = (u-left).astype(np.float32)

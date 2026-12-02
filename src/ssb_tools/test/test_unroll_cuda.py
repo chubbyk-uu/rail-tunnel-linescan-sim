@@ -10,6 +10,111 @@ from ssb_tools.wall_coverage import target_grid
 
 
 @pytest.mark.requires_cuda
+@pytest.mark.parametrize('curvature', [-1 / 30, 1 / 30])
+def test_curved_cuda_matches_public_reference_with_a_missing_line(curvature):
+    from ssb_tools.initial_unroll import cpu_tile, make_sampler
+
+    straight = analytic_sampler(remove_centre=True, raw=True)
+    projection = straight.projection.copy()
+    projection['theta_rad'] += .8
+    straight.native.raw_rows[:, 16] = 255
+    sampler = make_sampler(projection, straight.native, straight.offsets, straight.output_offsets,
+                           straight.geometry_valid, straight.footprint,
+                           dict(curvature_knots=[[-1, curvature], [2, curvature]], radius_m=2.75))
+    angles, xs = np.linspace(.695, .905, 77), np.linspace(.35, .77, 64)
+    expected, coverage, selected = cpu_tile(sampler, angles, xs, [0, 1])
+    raster = CudaRaster(sampler)
+    try:
+        actual, counts, bands = raster.tile(angles, xs)
+        assert raster.describe()['curved_abi'] == 1
+        assert np.any(counts == 0) and np.any(counts == 2)
+        np.testing.assert_array_equal(counts, coverage)
+        np.testing.assert_array_equal(bands, selected)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=3e-5, equal_nan=True)
+    finally:
+        raster.close()
+
+
+@pytest.mark.requires_cuda
+@pytest.mark.parametrize('direction', [-1, 1])
+@pytest.mark.parametrize('measured_heading', [False, True])
+@pytest.mark.parametrize('radial_depth', [False, True])
+def test_fitted_curved_cuda_mosaic_matches_cpu_at_gate_and_missing_row(direction, measured_heading, radial_depth):
+    from ssb_tools.global_cuda import GlobalCudaRaster
+    from ssb_tools.global_geometry import Trajectory, reconstruction_settings
+    from ssb_tools.global_resample import corrected_tile
+    from ssb_tools.initial_unroll import make_sampler
+
+    straight = analytic_sampler(remove_centre=True, raw=True)
+    p = straight.projection.copy()
+    p['theta_rad'] += .8
+    straight.native.raw_rows[:, 16] = 255
+    knots = [[-1, direction / 30], [.54, 0], [2, -direction / 30]]
+    sampler = make_sampler(p, straight.native, straight.offsets, straight.output_offsets,
+                           straight.geometry_valid, straight.footprint,
+                           dict(curvature_knots=knots, radius_m=2.75))
+    settings = reconstruction_settings(slow_translation=True, geometry_backend='numpy')
+    heading = None
+    if measured_heading:
+        axis = p['x_axis_m']
+        heading = sampler.wall.alignment.frame(axis)[1] + .004 * np.sin(9 * axis)
+    model = Trajectory(sampler, 2.75, 1.715, settings, body_heading=heading)
+    coefficients = .9 * np.sin(np.arange(model.size) + .4)
+    seeded = direction > 0 and measured_heading and not radial_depth
+    theta = np.linspace(.685, .915, 65 if seeded else 62)
+    xs = np.linspace(.361, .754, 641 if seeded else 67)
+    if radial_depth:
+        from ssb_tools.surface_relief import SurfaceRelief
+        q = theta * model.radius
+        depth = .002 + .002 * np.sin(np.linspace(0, 4, len(q)))[:, None]**2 * np.cos(xs[None, :] * 9)**2
+        model.relief = SurfaceRelief([dict(grid=[xs[0], q[0], xs[1]-xs[0], q[1]-q[0]],
+                                           depth=depth.astype(np.float32))])
+    expected, coverage = corrected_tile(model, coefficients, theta * model.radius, xs)
+    raster = GlobalCudaRaster(model, coefficients)
+    try:
+        image, counts, _ = raster.tile(theta, xs)
+        assert raster.describe()['curved_global_abi'] == 1
+        assert raster.describe()['surface_relief'] == radial_depth
+        assert np.any(coverage == 0) and np.any(coverage == 2)
+        np.testing.assert_array_equal(counts, coverage)
+        np.testing.assert_allclose(image, expected, rtol=0, atol=4e-5, equal_nan=True)
+    finally:
+        raster.close()
+
+
+@pytest.mark.requires_cuda
+def test_curved_native_window_reuses_rows_and_falls_back_for_large_slice():
+    from ssb_tools.global_cuda import GlobalCudaRaster
+    from ssb_tools.global_geometry import GeometrySettings, Trajectory
+    from ssb_tools.initial_unroll import make_sampler
+
+    straight = analytic_sampler(remove_centre=True, raw=True)
+    projection = straight.projection.copy()
+    projection['theta_rad'] += .8
+    sampler = make_sampler(projection, straight.native, straight.offsets, straight.output_offsets,
+                           straight.geometry_valid, straight.footprint,
+                           dict(curvature_knots=[[-1, .03], [2, -.03]], radius_m=2.75))
+    model = Trajectory(sampler, 2.75, 1.715, GeometrySettings(geometry_backend='numpy'))
+    coefficients = np.zeros(model.size)
+    reference = GlobalCudaRaster(model, coefficients)
+    cached = GlobalCudaRaster(model, coefficients, cache_native=True)
+    try:
+        for theta in (np.array([.77, .79]), np.array([.81]), np.array([.77, .79])):
+            xs = np.linspace(.42, .61, 36)
+            for value, expected in zip(cached.tile(theta, xs), reference.tile(theta, xs)):
+                np.testing.assert_array_equal(value, expected)
+        stats = cached.describe()['native_row_cache']
+        assert stats['hits'] > 0 and stats['uploaded_rows'] < stats['requested_rows']
+        cached.curve_slot_rows = 1
+        for value, expected in zip(cached.tile(theta, xs), reference.tile(theta, xs)):
+            np.testing.assert_array_equal(value, expected)
+        assert not cached.curve_windows
+    finally:
+        reference.close()
+        cached.close()
+
+
+@pytest.mark.requires_cuda
 @pytest.mark.parametrize('fraction', [-.03, .03])
 def test_global_scale_cuda_and_cpu_keep_remote_shifted_band_and_same_pixels(fraction):
     from ssb_tools.global_geometry import GeometrySettings, Trajectory
@@ -345,7 +450,7 @@ def test_global_cuda_row_vectors_match_independent_matrix_ray_equations(yaw):
 @pytest.mark.requires_cuda
 @pytest.mark.parametrize('saturated', [False, True])
 @pytest.mark.parametrize('relief', [False, True])
-def test_full_global_mosaic_public_only_quantized_output_and_exact_coverage(tmp_path, saturated, relief):
+def test_full_global_mosaic_public_only_quantized_output_and_exact_coverage(tmp_path, saturated, relief, monkeypatch):
     from ssb_tools.global_geometry import Trajectory, GeometrySettings
     from ssb_tools.global_mosaic import run
     from ssb_tools.match_bands import verified_bands
@@ -420,6 +525,19 @@ def test_full_global_mosaic_public_only_quantized_output_and_exact_coverage(tmp_
     assert checked['status'] == ('fail' if saturated else 'pass')
     assert checked['cpu_reference']['maximum_code_error'] <= 1
     assert (checked['cpu_reference']['relief_probes'] > 0) is relief
+    if not saturated and not relief:
+        from ssb_tools import validate_global_mosaic as validator
+
+        def changed_after_check(*args):
+            record = stage_record(*args)
+            raw = next(name for name in record['inputs'] if name.endswith('.u8'))
+            record['inputs'][raw] = '0'*64
+            return record
+
+        with monkeypatch.context() as check:
+            check.setattr(validator, 'stage_record', changed_after_check)
+            with pytest.raises(ValueError, match='public inputs changed during validation'):
+                validate(d1, fit, output, tmp_path/'changed_input_validation')
     with (output/'optimized/mosaic_u16.npy').open('r+b') as file:
         file.seek(-2, 2); file.write(b'xx')
     with pytest.raises(ValueError, match='product hash mismatch'):
