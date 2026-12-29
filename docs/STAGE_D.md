@@ -80,18 +80,21 @@ D1 使用公开的 [40 米线路](../src/ssb_tools/config/s_curve_40m.yaml) 和�
 从仓库根目录运行。输入为已完成的 40 m 原始会话、对应的独立重成像会话、配对标定和仍可访问的光学场景资产。入口核对
 构建与会话身份、69 圈门控及独立重成像原图，随后运行冻结的 CUDA 重建、全图覆盖校验和实际换圈光学验收。
 `recipe.json` 记录完整参数，`report.json` 和 `provenance.json` 记录结果和来源。首次验收见 [40 米 S 弯里程碑](MILESTONE_S_CURVE_40M.md)。
+旧批次保留小型报告。以下命令使用 [阶段 C](STAGE_C.md#40-米-s-弯重新采集)新建的会话。
 
 ```bash
-r=local_data/stage_b/s_curve_holdout_73164283
+r=sessions/S_CURVE_NEW
+cal=local_data/stage_b/s_curve_holdout_73164283/calibration.json
+out="$r/reconstruction"
 bash tools/ssb_runtime.sh bash -c '
   source install/setup.bash
   export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
   exec python3 tools/integration/curve_40m_holdout.py "$@"
-' _ --capture "$r/capture" --replay "$r/replay" --calibration "$r/calibration.json" \
-  --output "$r/reproduction_NEW" > "$r/reproduction_NEW.log" 2>&1
+' _ --capture "$r/capture" --replay "$r/replay" --calibration "$cal" \
+  --output "$out" > "$r/reconstruction.log" 2>&1
 ```
 
-复核已有拼接时，在同一条命令中加 `--verify-offline "$r/offline"`，用新目录保存覆盖与接缝报告。完整重算使用
+复核已有拼接时，在同一条命令中加 `--verify-offline "$out/offline"`，用新的 `--output` 目录保存覆盖与接缝报告。完整重算使用
 `--output` 下的 `offline/` 存放重建产物。
 
 段界、首尾漂移和长裂缝专项直接读取保留的成图和归档曝光，输出计划、缺测和原始测量供复查。
@@ -101,7 +104,7 @@ bash tools/ssb_runtime.sh bash -c '
   source install/setup.bash
   export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
   exec python3 tools/integration/curve_mosaic_diagnostics.py "$@"
-' _ --session "$r/capture" --offline "$r/offline" \
+' _ --session "$r/capture" --offline "$out/offline" \
   --output "$r/diagnostics_NEW" > "$r/diagnostics_NEW.log" 2>&1
 ```
 

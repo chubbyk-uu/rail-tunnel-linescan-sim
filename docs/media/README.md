@@ -15,10 +15,12 @@
 定位原始曝光，左右裁切框分别定位。每组原始局部在单圈内固定一处编码器锚点，保留圈内运动形成的倾斜。
 右侧直接从归档的未融合成图取像素，使用与直道一致的固定 DN 0–255 显示。源哈希、裁切框和曝光锚点见 [媒体清单](manifest.json)。
 
+原始会话与成图数组已于 2026-12-02 清理，导出新图须先为同一线路 [重新采集和拼接](../STAGE_D.md#40-米冻结验收复现)。
+
 ```bash
 source install/setup.bash
-r=local_data/stage_b/s_curve_holdout_73164283
-python3 tools/export_s_curve_readme.py --offline "$r/offline" --output "$r/readme_comparison_NEW"
+r=sessions/S_CURVE_NEW
+python3 tools/export_s_curve_readme.py --offline "$r/reconstruction/offline" --output "$r/readme_comparison_NEW"
 ```
 
 ## 20米里程碑对比（2026-10-05）

@@ -45,8 +45,9 @@
 
 | 记录 | 本机归档位置 |
 |---|---|
-| 冻结协议、采集、重成像、覆盖和接缝 | `local_data/stage_b/s_curve_holdout_73164283/` |
+| 冻结协议及采集、重成像、覆盖和接缝的报告 | `local_data/stage_b/s_curve_holdout_73164283/` |
 | 冻结成图复核及三个专项 | 同目录下的 `reproduction_02/` 与 `diagnostics_01/` |
-| 带贴图全长 GUI 采集 | `local_data/stage_b/s_curve_gui_full_20261201_144608/` |
+| 带贴图全长 GUI 采集报告 | `local_data/stage_b/s_curve_gui_full_20261201_144608/` |
 
-小型展示 PNG 和来源哈希随 Git 保留，采集会话及完整拼接数组按 [数据保留规则](DATA_RETENTION.md)管理。
+小型展示 PNG 和来源哈希随 Git 保留。该批原图、独立重成像及完整拼接数组已于 2026-12-02 清理，复测使用保留的环境重新采集。
+[数据保留范围](DATA_RETENTION.md) · [重新采集](STAGE_C.md#40-米-s-弯重新采集)

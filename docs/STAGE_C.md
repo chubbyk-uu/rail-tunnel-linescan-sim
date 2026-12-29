@@ -40,6 +40,28 @@ python3 -m ssb_tools.wall_coverage --session sessions/wall_3m_NEW \
   --output sessions/wall_3m_NEW/reconstruction/coverage_NEW
 ```
 
+### 40 米 S 弯重新采集
+
+使用已保留的配对世界、冻结采集配置和光学场景。完成构建后，从仓库根目录创建一个新的会话目录。
+
+```bash
+r=sessions/S_CURVE_NEW
+assets=local_data/stage_b/s_curve_holdout_73164283
+world=local_data/stage_b/s_curve_gui_full_20261201_144608/inputs/world.sdf
+mkdir "$r"
+SSB_WORLD="$world" bash tools/run_gz.sh "$r/capture" "$assets/capture_config.yaml" \
+  > "$r/capture.log" 2>&1
+
+# 采集完成后，用归档的曝光位姿启动独立重成像。
+bash tools/ssb_runtime.sh bash -c '
+  source install/setup.bash
+  exec install/ssb_core/lib/ssb_core/ssb_render "$@"
+' _ --config "$r/capture/evaluation/config_source.yaml" --session "$r/replay" \
+  --poses "$r/capture/evaluation/pose_stream.bin" --batch-rows 333 > "$r/replay.log" 2>&1
+```
+
+配对标定为 `$assets/calibration.json`。拼接和复核命令见 [阶段 D](STAGE_D.md#40-米冻结验收复现)。
+
 ## 5. 名义覆盖的含义
 
 从双轮计数和标定直径计算轴向位置，扫描编码器/门控计算角度，标定映射/有效列决定每行像素足迹。足迹与行间距分别建模，删除行或坏列不能通过插值桥接。方形像元及径向镜头推算周向足迹是假设，不是独立二维标定或实测 MTF。
