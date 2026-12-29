@@ -75,7 +75,7 @@ python3 tools/build_demo_from_sources.py --runtime wsl \
 
 ## 许可
 
-仓库代码与随仓库发布的生成素材（`assets/cracks/generated/` 中的裂缝图集、矢量目录与生成提示词）采用根目录 [LICENSE](../LICENSE) 的 Apache-2.0。Concrete034 等官网原图不入库，由使用者按 §1 下载，适用各自来源的许可（ambientCG 为 CC0）；本机生成的资产包放在 `local_data/`，不随仓库分发。现有 v1 目录的 `source_file` 字段是本机绝对路径，仅作来源记录；文件哈希受下游绑定，因此不改写。之后生成的新版本只记录文件名，身份由同一记录中的 `source_sha256` 确定。
+仓库代码与随仓库发布的生成素材（`assets/cracks/generated/` 中的裂缝图集、矢量目录与生成提示词）采用根目录 [LICENSE](../LICENSE) 的 GPL-3.0（GPL-3.0-or-later）。Concrete034 等官网原图不入库，由使用者按 §1 下载，适用各自来源的许可（ambientCG 为 CC0）；本机生成的资产包放在 `local_data/`，不随仓库分发。现有 v1 目录的 `source_file` 字段是本机绝对路径，仅作来源记录；文件哈希受下游绑定，因此不改写。之后生成的新版本只记录文件名，身份由同一记录中的 `source_sha256` 确定。
 
 ## 3. 输出与验证边界
 

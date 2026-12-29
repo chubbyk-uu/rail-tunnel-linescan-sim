@@ -1,5 +1,5 @@
 # Minimum-cut quilting adapted from 4WIDS_agv/tools/concrete_quilt.py.
-# Copyright 2026 chubbyk-uu; SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 chubbyk-uu; SPDX-License-Identifier: GPL-3.0-or-later
 """Reproducible multi-source PBR quilting and bounded, independently replayable tiles.
 
 The development bake uses native 2K sources, not invented 0.2 mm background detail.

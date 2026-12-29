@@ -4,7 +4,7 @@
   <version>0.1.0</version>
   <description>Independent references, reconstruction and validation for tunnel scan sessions.</description>
   <maintainer email="dk.illidan@gmail.com">jerry</maintainer>
-  <license>Apache-2.0</license>
+  <license>GPL-3.0-or-later</license>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-pil</exec_depend>

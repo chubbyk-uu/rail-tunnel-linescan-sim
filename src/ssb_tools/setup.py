@@ -17,7 +17,7 @@ setup(
     maintainer='jerry',
     maintainer_email='dk.illidan@gmail.com',
     description='Independent references, reconstruction and validation for tunnel scan sessions.',
-    license='Apache-2.0',
+    license='GPL-3.0-or-later',
     tests_require=['pytest'],
     entry_points={'console_scripts': [
         'initial_unroll = ssb_tools.initial_unroll:main',
